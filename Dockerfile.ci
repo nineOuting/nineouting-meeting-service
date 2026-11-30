@@ -1,8 +1,10 @@
 # CI runtime image: use the JAR already built and tested by Gradle.
 FROM eclipse-temurin:21-jre-alpine
+# Apply security fixes for the runtime XML/compression libraries.
+RUN apk upgrade --no-cache libexpat zlib
 WORKDIR /app
 
-RUN addgroup -S app && adduser -S -G app -H app
+RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app -H app
 COPY tested-application/app.jar app.jar
 
 USER app

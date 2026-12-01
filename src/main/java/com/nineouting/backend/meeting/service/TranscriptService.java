@@ -46,9 +46,11 @@ public class TranscriptService {
             }
             boolean lowConfidence = Boolean.TRUE.equals(segment.lowConfidence());
             boolean recovered = Boolean.TRUE.equals(segment.recovered());
+            // 바꾼 것이 없으면 두지 않는다 (null = text)
+            String raw = segment.text().equals(segment.raw()) ? null : segment.raw();
             int applied = lineRepository.upsertFromStt(meetingId, segment.seq(), segment.rev(),
                     segment.speakerLabel(), segment.text(), segment.startMs(), segment.endMs(), segment.finalLine(),
-                    lowConfidence, segment.kind(), recovered, now);
+                    lowConfidence, segment.kind(), recovered, raw, now);
             if (applied > 0) {
                 events.publishEvent(RoomEvent.send(meetingId, RoomMessage.transcript(new TranscriptLineResponse(
                         segment.seq(), segment.rev(), segment.speakerLabel(), segment.text(), segment.startMs(),

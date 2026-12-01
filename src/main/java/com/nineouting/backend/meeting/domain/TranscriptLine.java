@@ -64,6 +64,10 @@ public class TranscriptLine {
     @Column(nullable = false)
     private boolean deleted;
 
+    /** REQ-226 STT가 표기를 바꾸기 전 원문. text와 같으면 null. 작성자 수정과 비교할 때만 쓴다 (화면에 주지 않음) */
+    @Column(name = "raw_text", columnDefinition = "TEXT")
+    private String rawText;
+
     /** ai-service에 마지막으로 넘긴 rev. 아직 넘기지 않았으면 null */
     @Column(name = "sent_rev")
     private Integer sentRev;

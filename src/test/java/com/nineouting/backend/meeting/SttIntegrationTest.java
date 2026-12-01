@@ -107,6 +107,25 @@ class SttIntegrationTest extends ApiTestSupport {
     }
 
     @Test
+    void STT_원문은_표기를_바꿨을_때만_두고_화면에는_주지_않는다() throws Exception {
+        start();
+        internal(transcripts(), segments(withRaw(segment(1, 1, "LLM을", 1000, null, false), "엘렘을")))
+                .andExpect(status().isNoContent());
+        assertThat(rawText(1)).isEqualTo("엘렘을");
+        // rev가 바뀌면 원문도 새 값으로, 바꾼 것이 없으면(같거나 없음) 비운다
+        internal(transcripts(), segments(withRaw(segment(1, 2, "엘엘엠을 써요", 1000, 2000L, true), "엘엘엠을 써요")));
+        assertThat(rawText(1)).isNull();
+        internal(transcripts(), segments(segment(2, 1, "네", 3000, 3500L, true)));
+        assertThat(rawText(2)).isNull();
+
+        call(writer, get(transcripts().replace("/internal", "/api")), null)
+                .andExpect(jsonPath("$.data[0].raw").doesNotExist())
+                .andExpect(jsonPath("$.data[0].rawText").doesNotExist());
+        internal(transcripts(), segments(withRaw(segment(3, 1, "네", 4000, null, true), "x".repeat(5001))))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void STT가_버린_말하는_중_줄은_지우고_확정된_줄은_지우지_않는다() throws Exception {
         start();
         internal(transcripts(), segments(segment(1, 1, "배포는 목요일로", 1000, 2000L, true),
@@ -309,6 +328,15 @@ class SttIntegrationTest extends ApiTestSupport {
         return """
                 {"seq":%d,"rev":%d,"speakerLabel":"화자 1","text":"%s","startMs":%d,"endMs":%s,"final":%s}"""
                 .formatted(seq, rev, text, startMs, endMs, isFinal);
+    }
+
+    private static String withRaw(String segment, String raw) {
+        return segment.substring(0, segment.length() - 1) + ",\"raw\":\"" + raw + "\"}";
+    }
+
+    private String rawText(int seq) {
+        return jdbcTemplate.queryForObject("select raw_text from transcript_lines where meeting_id = ? and seq = ?",
+                String.class, meetingId, seq);
     }
 
     private static String deleted(String segment) {

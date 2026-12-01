@@ -56,21 +56,56 @@ class FolderDeletedTest extends ApiTestSupport {
         assertThat(termCount(kept)).isEqualTo(2);
     }
 
-    /** 용어 1개와 버전 1줄 */
     private void term(Long folderId) {
+        term("FOLDER", folderId);
+    }
+
+    /** 용어 1개와 버전 1줄 */
+    private void term(String scope, Long scopeId) {
         jdbcTemplate.update("""
                 insert into meeting_terms (scope_type, scope_id, pron, display, hotword, source, hit_count, active,
                                            last_used_at, created_at, updated_at)
-                values ('FOLDER', ?, '엘엘엠', 'LLM', true, 'USER', 1, true, now(), now(), now())""", folderId);
-        jdbcTemplate.update("insert into meeting_term_versions (scope_type, scope_id, version) values ('FOLDER', ?, 1)",
-                folderId);
+                values (?, ?, '엘엘엠', 'LLM', true, 'USER', 1, true, now(), now(), now())""", scope, scopeId);
+        jdbcTemplate.update("insert into meeting_term_versions (scope_type, scope_id, version) values (?, ?, 1)",
+                scope, scopeId);
     }
 
     private int termCount(Long folderId) {
+        return termCount("FOLDER", folderId);
+    }
+
+    private int termCount(String scope, Long scopeId) {
         return jdbcTemplate.queryForObject("""
-                select (select count(*) from meeting_terms where scope_type = 'FOLDER' and scope_id = ?)
-                     + (select count(*) from meeting_term_versions where scope_type = 'FOLDER' and scope_id = ?)""",
-                Integer.class, folderId, folderId);
+                select (select count(*) from meeting_terms where scope_type = ? and scope_id = ?)
+                     + (select count(*) from meeting_term_versions where scope_type = ? and scope_id = ?)""",
+                Integer.class, scope, scopeId, scope, scopeId);
+    }
+
+    @Test
+    void 워크스페이스를_지운_것이면_워크스페이스_STT_용어도_지운다() throws Exception {
+        Long workspaceId = newId();
+        Long user = newId();
+        Long folderId = folder(workspaceId, "지울 폴더", user);
+        Long meetingId = createMeeting(folderId, user, user);
+        Long keptWorkspace = newId();
+        term("WORKSPACE", workspaceId);
+        term("WORKSPACE", keptWorkspace);
+
+        // 칸이 없던 예전 메시지(폴더만 지움)는 워크스페이스 용어를 두고
+        Long otherFolder = folder(workspaceId, "다른 폴더", user);
+        Long otherMeeting = createMeeting(otherFolder, user, user);
+        messaging.publish(FolderDeleted.TOPIC, null, """
+                {"eventId":"%s","eventType":"FolderDeleted","source":"test","occurredAt":"2026-12-01T10:00:00Z",
+                 "payload":{"workspaceId":%d,"folderIds":[%d]}}""".formatted(java.util.UUID.randomUUID(), workspaceId,
+                otherFolder));
+        await(otherMeeting, user);
+        assertThat(termCount("WORKSPACE", workspaceId)).isEqualTo(2);
+
+        messaging.publish(FolderDeleted.TOPIC, null, jsonMapper.writeValueAsString(EventEnvelope.of(FolderDeleted.TYPE,
+                "test", null, new FolderDeleted(workspaceId, List.of(folderId), true))));
+        await(meetingId, user);
+        assertThat(termCount("WORKSPACE", workspaceId)).isZero();
+        assertThat(termCount("WORKSPACE", keptWorkspace)).isEqualTo(2);
     }
 
     private void await(Long meetingId, Long userId) throws Exception {

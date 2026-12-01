@@ -23,19 +23,20 @@ public interface TranscriptLineRepository extends JpaRepository<TranscriptLine, 
     @Modifying
     @Query(value = """
             insert into transcript_lines (meeting_id, seq, rev, speaker_label, text, start_ms, end_ms, is_final,
-                                          low_confidence, kind, recovered, deleted, updated_at)
+                                          low_confidence, kind, recovered, deleted, raw_text, updated_at)
             values (:meetingId, :seq, :rev, :speakerLabel, :text, :startMs, :endMs, :isFinal,
-                    :lowConfidence, :kind, :recovered, false, :now)
+                    :lowConfidence, :kind, :recovered, false, :rawText, :now)
             on conflict (meeting_id, seq) do update set
                 rev = excluded.rev, speaker_label = excluded.speaker_label, text = excluded.text,
                 start_ms = excluded.start_ms, end_ms = excluded.end_ms, is_final = excluded.is_final,
                 low_confidence = excluded.low_confidence, kind = excluded.kind, recovered = excluded.recovered,
-                updated_at = excluded.updated_at
+                raw_text = excluded.raw_text, updated_at = excluded.updated_at
             where transcript_lines.rev < excluded.rev
               and not transcript_lines.is_final
               and not transcript_lines.deleted""", nativeQuery = true)
     int upsertFromStt(Long meetingId, int seq, int rev, String speakerLabel, String text, long startMs, Long endMs,
-                       boolean isFinal, boolean lowConfidence, String kind, boolean recovered, LocalDateTime now);
+                       boolean isFinal, boolean lowConfidence, String kind, boolean recovered, String rawText,
+                       LocalDateTime now);
 
     /**
      * stt-service가 확정하지 않고 버린 말하는 중 줄을 지운다. 덮어쓰기와 같은 조건이다

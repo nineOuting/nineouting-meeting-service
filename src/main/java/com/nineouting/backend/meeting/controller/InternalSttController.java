@@ -3,19 +3,24 @@ package com.nineouting.backend.meeting.controller;
 import com.nineouting.backend.common.web.response.ApiResponse;
 import com.nineouting.backend.meeting.dto.LiveSummaryRequest;
 import com.nineouting.backend.meeting.dto.ProgressEventRequest;
+import com.nineouting.backend.meeting.dto.SttTermsResponse;
 import com.nineouting.backend.meeting.dto.SttTicketOwnerResponse;
 import com.nineouting.backend.meeting.dto.TranscriptSegmentsRequest;
 import com.nineouting.backend.meeting.service.ConnectionTicketService;
 import com.nineouting.backend.meeting.service.LiveSummaryService;
+import com.nineouting.backend.meeting.service.MeetingTermService;
 import com.nineouting.backend.meeting.service.ProgressEventService;
 import com.nineouting.backend.meeting.service.TranscriptService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -30,6 +35,7 @@ public class InternalSttController {
     private final TranscriptService transcriptService;
     private final ProgressEventService progressEventService;
     private final LiveSummaryService liveSummaryService;
+    private final MeetingTermService meetingTermService;
 
     /** 2.1 음성 연결 입장권 확인. 한 번 쓰면 지운다. 없거나 만료면 401 INVALID_STT_TICKET */
     @PostMapping("/internal/stt-tickets/{ticket}/consume")
@@ -43,6 +49,15 @@ public class InternalSttController {
                                                 @Valid @RequestBody TranscriptSegmentsRequest request) {
         transcriptService.saveFromStt(meetingId, request.segments());
         return ResponseEntity.noContent().build();
+    }
+
+    /** REQ-225 STT 용어 목록. since가 지금 버전과 같으면 본문 없이 304 */
+    @GetMapping("/internal/meetings/{meetingId}/terms")
+    public ResponseEntity<ApiResponse<SttTermsResponse>> terms(@PathVariable Long meetingId,
+                                                              @RequestParam(required = false) Long since) {
+        return meetingTermService.forStt(meetingId, since)
+                .map(terms -> ResponseEntity.ok(ApiResponse.ok(terms)))
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_MODIFIED).build());
     }
 
     /** 2.5 ai-service가 보내는 회의 중 요약 (ai-service docs/api/output-contract.md) */

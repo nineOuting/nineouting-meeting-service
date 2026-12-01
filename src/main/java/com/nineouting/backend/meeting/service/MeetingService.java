@@ -10,6 +10,8 @@ import com.nineouting.backend.common.event.meeting.MeetingCreated;
 import com.nineouting.backend.common.event.meeting.MeetingMoved;
 import com.nineouting.backend.common.event.meeting.MeetingUpdated;
 import com.nineouting.backend.common.outbox.OutboxEventWriter;
+import com.nineouting.backend.meeting.event.MeetingTrashEvents;
+import com.nineouting.backend.meeting.event.MeetingTrashEvents.MeetingTrashed;
 import com.nineouting.backend.common.web.error.BusinessException;
 import com.nineouting.backend.common.web.error.CommonErrorCode;
 import com.nineouting.backend.meeting.domain.Agenda;
@@ -47,7 +49,10 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 회의 생성·조회·수정·취소·폴더 이동, 폴더 내 회의 목록, 홈 캘린더.
@@ -70,6 +75,7 @@ public class MeetingService {
     private final UserClient userClient;
     private final OutboxEventWriter outboxEventWriter;
     private final Clock clock;
+    private final PlatformTransactionManager transactionManager;
 
     /** REQ-049(레거시), 059~063, 065~066, 068~071. 만든 사람은 참석자로 자동으로 들어간다. */
     @Transactional
@@ -102,17 +108,29 @@ public class MeetingService {
     }
 
     /** REQ-048. 시작 시각 최신순, 취소된 회의는 숨긴다. 작성자·참여자 이름은 한 페이지에 한 번 묻는다 */
-    @Transactional(readOnly = true)
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public MeetingPageResponse list(Long folderId, Long userId, int page, int size) {
         access.requireFolderAccess(folderId, userId);
-        PageRequest pageable = PageRequest.of(Math.max(page, 0), Math.clamp(size, 1, MAX_PAGE_SIZE),
-                Sort.by(Sort.Order.desc("startAt"), Sort.Order.desc("id")));
-        Page<Meeting> result = meetingRepository.findByFolderIdAndStatusNot(folderId, MeetingStatus.CANCELLED, pageable);
+
+        // 외부 API 응답을 기다리는 동안 DB 연결을 점유하지 않는다.
+        record ListData(Page<Meeting> result, Map<Long, List<Long>> attendees) {}
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        transaction.setReadOnly(true);
+        ListData data = transaction.execute(status -> {
+            PageRequest pageable = PageRequest.of(Math.max(page, 0), Math.clamp(size, 1, MAX_PAGE_SIZE),
+                    Sort.by(Sort.Order.desc("startAt"), Sort.Order.desc("id")));
+            Page<Meeting> result = meetingRepository.findByFolderIdAndStatusNotAndDeletedAtIsNull(
+                    folderId, MeetingStatus.CANCELLED, pageable);
+            Map<Long, List<Long>> attendees = attendeeRepository.findByMeetingIdInOrderById(
+                            result.getContent().stream().map(Meeting::getId).toList()).stream()
+                    .collect(Collectors.groupingBy(MeetingAttendee::getMeetingId,
+                            Collectors.mapping(MeetingAttendee::getUserId, Collectors.toList())));
+            return new ListData(result, attendees);
+        });
+        // Meeting의 목록 필드는 일반 값이며 지연 로딩 연관관계를 사용하지 않는다.
+        Page<Meeting> result = data.result();
         List<Meeting> meetings = result.getContent();
-        Map<Long, List<Long>> attendees = attendeeRepository.findByMeetingIdInOrderById(
-                        meetings.stream().map(Meeting::getId).toList()).stream()
-                .collect(Collectors.groupingBy(MeetingAttendee::getMeetingId,
-                        Collectors.mapping(MeetingAttendee::getUserId, Collectors.toList())));
+        Map<Long, List<Long>> attendees = data.attendees();
         Set<Long> userIds = new HashSet<>();
         meetings.forEach(meeting -> userIds.add(meeting.getWriterUserId()));
         attendees.values().forEach(userIds::addAll);
@@ -165,17 +183,31 @@ public class MeetingService {
         return detail(meeting);
     }
 
-    /** REQ-073. 참석자 모두, 시작 전에만. 불러온 남은 안건은 다시 대기로 돌린다. */
+    /** REQ-123 회의록 양식 고르기. 참석자 모두, 시작 전에만 (REQ-130) */
+    @Transactional
+    public MeetingDetailResponse chooseTemplate(Long meetingId, Long userId, Long templateId, String templateName) {
+        Meeting meeting = access.requireEditable(meetingId, userId);
+        meeting.chooseTemplate(templateId, templateName);
+        return detail(meeting);
+    }
+
+    /**
+     * REQ-073 회의 삭제 (대기 화면). 참석자 모두, 시작 전에만. 불러온 남은 안건은 다시 대기로 돌린다.
+     * 2026-11-17 기획: 삭제한 회의는 삭제 목록(REQ-143)으로 가서 지운 사람과 만든 사람이 3개월 동안 복구할 수 있고,
+     * 참석자에게는 회의 취소 알림이 간다.
+     */
     @Transactional
     public void cancel(Long meetingId, Long userId) {
         Meeting meeting = access.requireEditable(meetingId, userId);
-        meeting.cancel(LocalDateTime.now(clock));
+        meeting.trash(userId, LocalDateTime.now(clock));
         pendingAgendaRepository.findByTakenMeetingIdAndStatus(meetingId, PendingAgendaStatus.IN_PROGRESS)
                 .forEach(PendingAgenda::release);
 
         outboxEventWriter.append(MeetingCancelled.TOPIC, meetingId.toString(), MeetingCancelled.TYPE,
                 new MeetingCancelled(meetingId, meeting.getWorkspaceId(), meeting.getFolderId(), meeting.getTitle(),
                         meeting.getStartAt(), meeting.getOwnerUserId(), List.copyOf(attendeeIds(meetingId))));
+        outboxEventWriter.append(MeetingTrashEvents.TOPIC, meetingId.toString(), MeetingTrashed.TYPE,
+                new MeetingTrashed(meetingId, meeting.getWorkspaceId(), meeting.getFolderId()));
     }
 
     /** REQ-045 (레거시). 만든 사람만, 상태와 상관없이. 같은 워크스페이스에서 들어갈 수 있는 폴더로만 옮긴다. */
@@ -199,7 +231,7 @@ public class MeetingService {
     }
 
     /** REQ-018~020. 내가 들어갈 수 있는 모든 워크스페이스·폴더의 회의 (from~to, 양 끝 포함) */
-    @Transactional(readOnly = true)
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<CalendarMeetingResponse> calendar(Long userId, LocalDate from, LocalDate to) {
         if (to.isBefore(from) || ChronoUnit.DAYS.between(from, to) + 1 > CALENDAR_MAX_DAYS) {
             throw new BusinessException(MeetingErrorCode.CALENDAR_RANGE_INVALID);
@@ -209,7 +241,10 @@ public class MeetingService {
         if (folders.isEmpty()) {
             return List.of();
         }
-        return meetingRepository.findCalendar(folders.keySet(), MeetingStatus.CANCELLED, from.atStartOfDay(),
+        // 폴더 접근 권한을 외부 서비스에서 확인한 뒤에만 DB 연결을 획득한다.
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        transaction.setReadOnly(true);
+        return transaction.execute(status -> meetingRepository.findCalendar(folders.keySet(), MeetingStatus.CANCELLED, from.atStartOfDay(),
                         to.plusDays(1).atStartOfDay()).stream()
                 .map(meeting -> {
                     AccessibleFolder folder = folders.get(meeting.getFolderId());
@@ -218,7 +253,7 @@ public class MeetingService {
                             folder.workspaceName(),
                             meeting.getFolderId(), folder.name());
                 })
-                .toList();
+                .toList());
     }
 
     MeetingDetailResponse detail(Meeting meeting) {
@@ -236,7 +271,8 @@ public class MeetingService {
                 attendees.stream().map(id -> PersonResponse.of(id, users.get(id))).toList(),
                 agendaRepository.findByMeetingIdOrderByPosition(meeting.getId()).stream().map(AgendaResponse::from).toList(),
                 meeting.getPreviousMeetingId(), meeting.getStartedAt(), meeting.getFinishedAt(),
-                meeting.isPaused(), meeting.getPausedAt(), meeting.getPausedTotalMs() / MILLIS_PER_SECOND);
+                meeting.isPaused(), meeting.getPausedAt(), meeting.getPausedTotalMs() / MILLIS_PER_SECOND,
+                meeting.getTemplateId(), meeting.getTemplateName());
     }
 
     /** 요청한 참석자 + 만든 사람 (요청 순서 유지) */

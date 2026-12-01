@@ -1,7 +1,12 @@
 server:
   port: ${SERVER_PORT:8083}
+  # 파드가 내려갈 때 새 요청은 받지 않고 하던 요청은 마치고 끝낸다 (2026-11-25 부하 시험, 파드 축소 때 502, 504)
+  shutdown: graceful
 
 spring:
+  lifecycle:
+    # 쿠버네티스가 강제로 끝내기(30초)보다 먼저 끝낸다
+    timeout-per-shutdown-phase: 20s
   application:
     name: meeting-service
   config:
@@ -19,6 +24,9 @@ spring:
       # 여러 인스턴스로 띄울 때 회의방 메시지를 모든 인스턴스에 전달한다 (Pub/Sub)
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+      # Redis가 느리거나 멈추면 2초에 포기한다 (기본 60초면 요청이 그만큼 멈춘다, docs/redis-usage.md 6장 B)
+      timeout: 2s
+      connect-timeout: 2s
 
 nineouting:
   # 이벤트는 SNS로 보내고 서비스 큐(SQS)로 받는다. 자격 증명은 AWS SDK 기본 방식 (EKS는 IRSA, 로컬은 LocalStack)
@@ -39,6 +47,15 @@ nineouting:
     user-service-url: ${USER_SERVICE_URL:http://localhost:8081}
     workspace-service-url: ${WORKSPACE_SERVICE_URL:http://localhost:8082}
   meeting:
+    storage:                               # 회의 사전 자료 (S3, REQ-067). 파일은 meeting-materials/ 아래에 둔다
+      bucket: ${STORAGE_BUCKET:nineouting-dev-files}
+      region: ${AWS_REGION:ap-northeast-2}
+      endpoint: ${STORAGE_ENDPOINT:}        # 비우면 AWS S3
+      presign-endpoint: ${STORAGE_PRESIGN_ENDPOINT:}  # 브라우저에 줄 주소만 다를 때 (로컬 통합 환경)
+      access-key: ${STORAGE_ACCESS_KEY:}    # 비우면 AWS 기본 자격 증명(Pod Identity 등)
+      secret-key: ${STORAGE_SECRET_KEY:}
+      upload-url-ttl: 5m
+      download-url-ttl: 1h
     ai:
       # 회의 알림·줄 묶음을 밀어 줄 ai-service 주소. 비우면 보내지 않는다 (docs/services/ai-integration.md 2.4)
       base-url: ${AI_SERVICE_URL:}
@@ -48,3 +65,20 @@ nineouting:
       connect-timeout: 2s
       read-timeout: 5s
       finished-grace: 5m
+    rag:
+      # REQ-185~187 챗봇(RAG). ai-service 주소는 위 ai.base-url을 같이 쓴다 (비우면 꺼짐, docs/services/rag-chatbot.md)
+      callback-base-url: ${RAG_CALLBACK_BASE_URL:http://localhost:8083}   # ai-service가 넣기 결과를 알려 줄 이 서비스 주소
+      minutes-service-url: ${MINUTES_SERVICE_URL:http://localhost:8084}   # 같은 폴더의 작성 완료 회의록 목록
+      chat-timeout: 65s        # ai-service는 60초 안에 답한다 (회의 중 챗봇 명세 1장)
+      send-interval: 5s
+      max-attempts: 5
+      retry-delay: 30s         # 실패할 때마다 두 배
+      accepted-timeout: 10m    # 접수 뒤 콜백이 이만큼 없으면 상태 조회
+
+# JDBC span은 쿼리 실행과 연결 획득·반환 구간을 같은 trace로 연결한다.
+jdbc:
+  includes: [CONNECTION, QUERY]
+  datasource-proxy:
+    include-parameter-values: false
+    query:
+      enable-logging: false

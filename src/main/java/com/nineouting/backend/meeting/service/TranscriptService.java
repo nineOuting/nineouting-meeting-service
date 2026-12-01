@@ -2,6 +2,7 @@ package com.nineouting.backend.meeting.service;
 
 import com.nineouting.backend.common.web.error.BusinessException;
 import com.nineouting.backend.common.web.error.CommonErrorCode;
+import com.nineouting.backend.meeting.domain.TermSource;
 import com.nineouting.backend.meeting.domain.TranscriptLine;
 import com.nineouting.backend.meeting.dto.RoomMessage;
 import com.nineouting.backend.meeting.dto.TranscriptLineResponse;
@@ -26,6 +27,7 @@ public class TranscriptService {
 
     private final TranscriptLineRepository lineRepository;
     private final MeetingAccess access;
+    private final MeetingTermService termService;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
@@ -46,9 +48,11 @@ public class TranscriptService {
             }
             boolean lowConfidence = Boolean.TRUE.equals(segment.lowConfidence());
             boolean recovered = Boolean.TRUE.equals(segment.recovered());
+            // 바꾼 것이 없으면 두지 않는다 (null = text)
+            String raw = segment.text().equals(segment.raw()) ? null : segment.raw();
             int applied = lineRepository.upsertFromStt(meetingId, segment.seq(), segment.rev(),
                     segment.speakerLabel(), segment.text(), segment.startMs(), segment.endMs(), segment.finalLine(),
-                    lowConfidence, segment.kind(), recovered, now);
+                    lowConfidence, segment.kind(), recovered, raw, now);
             if (applied > 0) {
                 events.publishEvent(RoomEvent.send(meetingId, RoomMessage.transcript(new TranscriptLineResponse(
                         segment.seq(), segment.rev(), segment.speakerLabel(), segment.text(), segment.startMs(),
@@ -66,11 +70,13 @@ public class TranscriptService {
                 .toList();
     }
 
-    /** REQ-083. 회의록 작성자, 진행 중. 확정된 줄만 고친다 */
+    /** REQ-083. 회의록 작성자, 진행 중. 확정된 줄만 고친다. REQ-227 STT 원문(없으면 고치기 전 글)과 비교해 고친 단어를 용어로 쌓는다 */
     @Transactional
     public TranscriptLineResponse edit(Long meetingId, Long userId, int seq, String text) {
         TranscriptLine line = requireEditable(meetingId, userId, seq);
+        String before = line.getRawText() != null ? line.getRawText() : line.getText();
         line.editText(text, now());
+        termService.learn(meetingId, TermRules.fromEdit(before, text), TermSource.USER);
         TranscriptLineResponse response = TranscriptLineResponse.from(line);
         events.publishEvent(RoomEvent.send(meetingId, RoomMessage.transcriptEdited(response)));
         return response;

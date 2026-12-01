@@ -11,6 +11,8 @@ import com.nineouting.backend.meeting.domain.AgendaStatus;
 import com.nineouting.backend.meeting.domain.LineAgenda;
 import com.nineouting.backend.meeting.domain.Meeting;
 import com.nineouting.backend.meeting.domain.MeetingStatus;
+import com.nineouting.backend.meeting.domain.TermSource;
+import com.nineouting.backend.meeting.domain.TranscriptLine;
 import com.nineouting.backend.meeting.dto.AgendaBoardResponse;
 import com.nineouting.backend.meeting.dto.AgendaItemEditRequest;
 import com.nineouting.backend.meeting.dto.DraftSourceResponse;
@@ -28,8 +30,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -66,6 +70,8 @@ public class AgendaBoardService {
 
     private static final Set<String> TARGETS = Set.of("summary", "opinions", "todos");
     private static final Set<String> OPINION_KINDS = Set.of("OPINION", "EVIDENCE", "CONCERN", "QUESTION");
+    /** 사용자가 정할 수 있는 결정할 사항 상태 (agenda-status-contract.md 7.5) */
+    private static final Set<String> DECISION_STATUS_EDITS = Set.of("DECIDED", "UNDECIDED", "AUTO");
 
     private final AgendaStateRepository stateRepository;
     private final LineAgendaRepository lineAgendaRepository;
@@ -74,6 +80,7 @@ public class AgendaBoardService {
     private final MeetingRepository meetingRepository;
     private final TranscriptLineRepository transcriptLineRepository;
     private final MeetingAccess access;
+    private final MeetingTermService termService;
     private final ApplicationEventPublisher events;
     private final JsonMapper jsonMapper;
     private final TransactionTemplate transactionTemplate;
@@ -135,7 +142,61 @@ public class AgendaBoardService {
         events.publishEvent(RoomEvent.send(meetingId, RoomMessage.agendaBoard(body)));
     }
 
+    /**
+     * REQ-191 전사 속 용어 목록 (PUT /internal/meetings/{id}/transcript-terms). 늘 전체가 오고, 회의가 끝난 뒤
+     * final로 한 번 더 온다. 모르는 칸이 더해질 수 있으므로 본문은 그대로 두고 그대로 보낸다.
+     * REQ-227 용어에 heardAs(STT가 들은 말)가 있으면 STT 용어로 쌓는다. 목록이 늘 전체로 오므로 처음 본 것만 센다
+     */
+    @Transactional
+    public void receiveTerms(Long meetingId, JsonNode body) {
+        requireSameMeeting(meetingId, body);
+        access.requireStarted(meetingId);
+        long version = requireVersion(body);
+        if (!body.path("terms").isArray()) {
+            throw new BusinessException(CommonErrorCode.INVALID_INPUT, "terms가 없습니다");
+        }
+        AgendaState state = lockOrCreate(meetingId);
+        Set<TermRules.Term> seen = heardTerms(state.getTerms() == null ? null : jsonMapper.readTree(state.getTerms()));
+        if (!state.applyTerms(version, jsonMapper.writeValueAsString(body))) {
+            return;
+        }
+        termService.learn(meetingId, heardTerms(body).stream().filter(term -> !seen.contains(term)).toList(),
+                TermSource.LLM_LIVE);
+        events.publishEvent(RoomEvent.send(meetingId, RoomMessage.transcriptTerms(body)));
+    }
+
+    /** 전사 속 용어 목록에서 heardAs → term 으로 고친 것 */
+    private static Set<TermRules.Term> heardTerms(JsonNode body) {
+        Set<TermRules.Term> terms = new HashSet<>();
+        if (body != null) {
+            for (JsonNode term : body.path("terms")) {
+                if (term.path("heardAs").isString() && term.path("term").isString()) {
+                    TermRules.of(term.path("heardAs").asString(), term.path("term").asString()).ifPresent(terms::add);
+                }
+            }
+        }
+        return terms;
+    }
+
     // ---- 화면 ----
+
+    /** REQ-191 지금 용어 목록. 아직 오지 않았으면 빈 목록 (version 0) */
+    @Transactional(readOnly = true)
+    public JsonNode transcriptTerms(Long meetingId, Long userId) {
+        access.requireAttendee(meetingId, userId);
+        return stateRepository.findById(meetingId)
+                .map(AgendaState::getTerms)
+                .filter(Objects::nonNull)
+                .map(jsonMapper::readTree)
+                .orElseGet(() -> {
+                    ObjectNode empty = jsonMapper.createObjectNode();
+                    empty.put("meetingId", meetingId.toString());
+                    empty.put("version", 0);
+                    empty.put("final", false);
+                    empty.putArray("terms");
+                    return empty;
+                });
+    }
 
     @Transactional(readOnly = true)
     public AgendaBoardResponse board(Long meetingId, Long userId) {
@@ -252,6 +313,49 @@ public class AgendaBoardService {
         saveEdit(meetingId, AgendaEditKind.DECISION, agendaId + ":" + decisionPointId, payload, true);
     }
 
+    /**
+     * 결정할 사항의 상태를 사용자가 정한다. 회의록 작성자, 진행 중. ai-service는 사용자가 정한 사항의 상태를
+     * 전사로 바꾸지 않고(statusEdited), AUTO를 받으면 AI 판정으로 돌아간다. 재시작하면 마지막 값을 다시 보낸다
+     */
+    @Transactional
+    public void setDecisionStatus(Long meetingId, Long userId, Long agendaId, Long decisionPointId, String status) {
+        access.requireWriterInProgress(meetingId, userId);
+        requireStatusEdit(status);
+        Agenda agenda = requireAgenda(meetingId, agendaId);
+        if (agenda.getDecisionPoints().stream().noneMatch(point -> point.getId().equals(decisionPointId))) {
+            throw new BusinessException(CommonErrorCode.NOT_FOUND);
+        }
+        saveStatusEdit(meetingId, lockOrCreate(meetingId), agendaId, decisionPointId, status);
+    }
+
+    /**
+     * 안건 전체를 결정으로, 미결로 (agenda-status-contract.md 7.5). ai-service는 안건 단위를 받지 않으므로
+     * 그 안건의 결정할 사항마다 하나씩 정한다 (같은 주기에 한 요청의 edits로 함께 간다)
+     */
+    @Transactional
+    public void setAgendaDecisionStatus(Long meetingId, Long userId, Long agendaId, String status) {
+        access.requireWriterInProgress(meetingId, userId);
+        requireStatusEdit(status);
+        Agenda agenda = requireAgenda(meetingId, agendaId);
+        AgendaState state = lockOrCreate(meetingId);
+        agenda.getDecisionPoints().forEach(point -> saveStatusEdit(meetingId, state, agendaId, point.getId(), status));
+    }
+
+    private void saveStatusEdit(Long meetingId, AgendaState state, Long agendaId, Long decisionPointId, String status) {
+        ObjectNode payload = jsonMapper.createObjectNode();
+        payload.put("agendaId", agendaId);
+        payload.put("decisionPointId", decisionPointId);
+        payload.put("status", status);
+        payload.put("rev", state.nextRev());
+        saveEdit(meetingId, AgendaEditKind.STATUS, agendaId + ":" + decisionPointId, payload, true);
+    }
+
+    private static void requireStatusEdit(String status) {
+        if (!DECISION_STATUS_EDITS.contains(status)) {
+            throw new BusinessException(CommonErrorCode.INVALID_INPUT, "status는 " + DECISION_STATUS_EDITS + " 중 하나입니다");
+        }
+    }
+
     /** REQ-091 새 안건 제안 [무시], REQ-092 주제 이탈 알림 [확인]. 회의록 작성자, 진행 중 */
     @Transactional
     public void dismissOffTopic(Long meetingId, Long userId) {
@@ -313,7 +417,8 @@ public class AgendaBoardService {
 
     /**
      * 점검(회의가 끝난 뒤)에서 고친 오늘 회의 요약을 저장한다 (ai-service는 회의가 끝나면 고친 것을 받지 않는다).
-     * 회의록 작성자, 끝난 회의. {agendas[...]} 전체를 보낸다. AI 회의록 초안은 이 값으로 만든다
+     * 회의록 작성자, 끝난 회의. {agendas[...]} 전체를 보낸다. AI 회의록 초안은 이 값으로 만든다.
+     * 저장된 요약과 비교해 고친 항목에 edited를, 새로 넣은 항목에 u- 번호를 붙인다 (TodaySummaryRevision)
      */
     @Transactional
     public TodaySummaryResponse reviseTodaySummary(Long meetingId, Long userId, JsonNode todaySummary) {
@@ -321,14 +426,19 @@ public class AgendaBoardService {
         if (!meeting.is(MeetingStatus.FINISHED)) {
             throw new BusinessException(MeetingErrorCode.MEETING_NOT_FINISHED);
         }
-        if (todaySummary == null || !todaySummary.path("agendas").isArray()) {
+        if (!(todaySummary instanceof ObjectNode revised) || !todaySummary.path("agendas").isArray()) {
             throw new BusinessException(CommonErrorCode.INVALID_INPUT, "agendas 배열이 있어야 합니다");
         }
-        lockOrCreate(meetingId).reviseTodaySummary(jsonMapper.writeValueAsString(todaySummary));
-        return new TodaySummaryResponse(true, todaySummary);
+        AgendaState state = lockOrCreate(meetingId);
+        if (state.getTodaySummary() == null) {
+            throw new BusinessException(MeetingErrorCode.TODAY_SUMMARY_NOT_READY);
+        }
+        JsonNode marked = TodaySummaryRevision.mark(jsonMapper.readTree(state.getTodaySummary()), revised);
+        state.reviseTodaySummary(jsonMapper.writeValueAsString(marked));
+        return new TodaySummaryResponse(true, marked);
     }
 
-    /** minutes-service용: AI 회의록 초안의 재료 (안건, 점검을 마친 오늘 회의 요약) */
+    /** minutes-service용: AI 회의록 초안의 재료 (안건, 점검을 마친 오늘 회의 요약, 확정된 전사 줄) */
     @Transactional(readOnly = true)
     public DraftSourceResponse draftSource(Long meetingId) {
         meetingRepository.findById(meetingId).orElseThrow(() -> new BusinessException(CommonErrorCode.NOT_FOUND));
@@ -344,7 +454,12 @@ public class AgendaBoardService {
         String saved = stateRepository.findById(meetingId).map(AgendaState::getTodaySummary).orElse(null);
         JsonNode summary = saved == null ? jsonMapper.createObjectNode().set("agendas", jsonMapper.createArrayNode())
                 : jsonMapper.readTree(saved);
-        return new DraftSourceResponse(meetingId, saved != null, agendas, summary);
+        List<DraftSourceResponse.Transcript> transcripts = transcriptLineRepository
+                .findByMeetingIdAndDeletedFalseOrderByStartMsAscSeqAsc(meetingId).stream()
+                .filter(TranscriptLine::isFinalLine)
+                .map(line -> new DraftSourceResponse.Transcript(line.getSeq(), line.getText(), line.isLowConfidence()))
+                .toList();
+        return new DraftSourceResponse(meetingId, saved != null, agendas, summary, transcripts);
     }
 
     /** 회의 시작(REQ-076)·회의 중 안건 추가(REQ-090) 때 ai-service로 안건 목록을 다시 보내게 한다 */

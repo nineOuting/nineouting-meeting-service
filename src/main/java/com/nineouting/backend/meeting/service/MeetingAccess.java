@@ -38,6 +38,11 @@ public class MeetingAccess {
         Meeting meeting = meetingRepository.findById(meetingId)
                 .orElseThrow(() -> new BusinessException(CommonErrorCode.NOT_FOUND));
         requireFolderAccess(meeting.getFolderId(), userId);
+        // 쓰레기통에 있는 회의는 열 수 없다 (REQ-166). 링크로 들어온 사람에게 삭제됐다고 알린다 (REQ-206)
+        if (meeting.isTrashed()) {
+            boolean restorable = userId.equals(meeting.getDeletedByUserId()) || meeting.isOwnedBy(userId);
+            throw new BusinessException(restorable ? MeetingErrorCode.MEETING_DELETED_RESTORABLE : MeetingErrorCode.MEETING_DELETED);
+        }
         return meeting;
     }
 
@@ -45,6 +50,15 @@ public class MeetingAccess {
     public Meeting requireOwner(Long meetingId, Long userId) {
         Meeting meeting = requireViewable(meetingId, userId);
         if (!meeting.isOwnedBy(userId)) {
+            throw new BusinessException(MeetingErrorCode.NOT_MEETING_OWNER);
+        }
+        return meeting;
+    }
+
+    /** 회의 삭제(쓰레기통으로): 회의를 만든 사람이나 폴더 소유자 (REQ-166, REQ-160 회의록 삭제는 폴더 소유자) */
+    public Meeting requireDeletable(Long meetingId, Long userId) {
+        Meeting meeting = requireViewable(meetingId, userId);
+        if (!meeting.isOwnedBy(userId) && !workspaceClient.access(meeting.getFolderId(), userId).owner()) {
             throw new BusinessException(MeetingErrorCode.NOT_MEETING_OWNER);
         }
         return meeting;

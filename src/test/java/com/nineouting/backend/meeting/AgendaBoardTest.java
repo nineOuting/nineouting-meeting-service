@@ -104,6 +104,31 @@ class AgendaBoardTest extends ApiTestSupport {
     }
 
     @Test
+    void 전사_속_용어_목록을_받아_두고_낮은_버전은_버리며_끝난_뒤_마지막_목록도_받는다() throws Exception {
+        call(attendee, get("/api/meetings/" + meetingId + "/transcript-terms"), null)
+                .andExpect(jsonPath("$.data.version").value(0))
+                .andExpect(jsonPath("$.data.terms").isEmpty());
+        start();
+        internalPut("transcript-terms", terms(200, false, "리텐션")).andExpect(status().isNoContent());
+        internalPut("transcript-terms", terms(150, false, "코호트")).andExpect(status().isNoContent());
+        // 모르는 칸(byRole)도 그대로 둔다
+        call(attendee, get("/api/meetings/" + meetingId + "/transcript-terms"), null)
+                .andExpect(jsonPath("$.data.version").value(200))
+                .andExpect(jsonPath("$.data.terms[0].term").value("리텐션"))
+                .andExpect(jsonPath("$.data.terms[0].byRole.dev").value("짧은 뜻"));
+
+        call(writer, post("/api/meetings/" + meetingId + "/finish"), null).andExpect(status().isOk());
+        internalPut("transcript-terms", terms(300, true, "코호트")).andExpect(status().isNoContent());
+        call(attendee, get("/api/meetings/" + meetingId + "/transcript-terms"), null)
+                .andExpect(jsonPath("$.data.final").value(true))
+                .andExpect(jsonPath("$.data.terms[0].term").value("코호트"));
+
+        internalPut("transcript-terms", "{\"meetingId\":%d,\"version\":400}".formatted(meetingId))
+                .andExpect(status().isBadRequest());
+        call(newId(), get("/api/meetings/" + meetingId + "/transcript-terms"), null).andExpect(status().isForbidden());
+    }
+
+    @Test
     void 회의록_작성자의_고치기를_ai_service로_보낸다() throws Exception {
         start();
         internalPost("/internal/meetings/" + meetingId + "/transcripts",
@@ -139,6 +164,24 @@ class AgendaBoardTest extends ApiTestSupport {
         String decision = await("decision-edits", body -> true);
         assertThat(JsonPath.<Integer>read(decision, "$.edits[0].decisionPointId").longValue()).isEqualTo(decisionPointId);
         assertThat(JsonPath.<String>read(decision, "$.edits[0].decisionText")).isEqualTo("10월 31일 배포");
+
+        // 결정할 사항 상태 정하기: 결정, 미결, AI 판정으로 되돌리기만 받는다 (작성자만)
+        String statusPath = "/api/meetings/" + meetingId + "/agendas/" + agendaId + "/decision-points/" + decisionPointId + "/status";
+        call(attendee, put(statusPath), "{\"status\":\"DECIDED\"}").andExpect(status().isForbidden());
+        call(writer, put(statusPath), "{\"status\":\"DECISION_CHECK\"}").andExpect(status().isBadRequest());
+        call(writer, put("/api/meetings/" + meetingId + "/agendas/" + agendaId + "/decision-points/999999/status"),
+                "{\"status\":\"DECIDED\"}").andExpect(status().isNotFound());
+        call(writer, put(statusPath), "{\"status\":\"DECIDED\"}").andExpect(status().isOk());
+        String statusEdit = await("status-edits", body -> body.contains("DECIDED"));
+        assertThat(JsonPath.<Integer>read(statusEdit, "$.edits[0].decisionPointId").longValue()).isEqualTo(decisionPointId);
+        assertThat(JsonPath.<Integer>read(statusEdit, "$.edits[0].rev")).isPositive();
+        call(writer, put(statusPath), "{\"status\":\"AUTO\"}").andExpect(status().isOk());
+        await("status-edits", body -> body.contains("AUTO"));
+        // 안건 전체: 그 안건의 결정할 사항마다 하나씩
+        call(writer, put("/api/meetings/" + meetingId + "/agendas/" + agendaId + "/decision-status"), "{\"status\":\"UNDECIDED\"}")
+                .andExpect(status().isOk());
+        String bulk = await("status-edits", body -> body.contains("UNDECIDED"));
+        assertThat(JsonPath.<List<String>>read(bulk, "$.edits[*].status")).containsOnly("UNDECIDED");
     }
 
     @Test
@@ -176,26 +219,60 @@ class AgendaBoardTest extends ApiTestSupport {
 
         call(writer, put("/api/meetings/" + meetingId + "/today-summary"), "{\"agendas\":[]}")
                 .andExpect(jsonPath("$.code").value("MEETING_NOT_FINISHED"));
+        internalPost("/internal/meetings/" + meetingId + "/transcripts", "{\"segments\":["
+                + "{\"seq\":1,\"rev\":1,\"text\":\"테라폼으로 올리죠\",\"startMs\":1000,\"endMs\":2000,\"final\":true},"
+                + "{\"seq\":2,\"rev\":1,\"text\":\"테로폰\",\"startMs\":3000,\"endMs\":4000,\"final\":true,\"lowConfidence\":true},"
+                + "{\"seq\":3,\"rev\":1,\"text\":\"말하는 중\",\"startMs\":5000,\"final\":false}]}");
         call(writer, post("/api/meetings/" + meetingId + "/finish"), null).andExpect(status().isOk());
         // 마지막 보드는 회의가 끝난 뒤에 온다
         internalPut("agenda-board", board(600, "UNDECIDED", null).replace("\"todaySummary\":null",
-                "\"todaySummary\":{\"requestRev\":null,\"final\":true,\"agendas\":[{\"agendaId\":%d,\"status\":\"UNDECIDED\",\"statusReason\":null,\"summary\":[],\"opinions\":[],\"todos\":[]}]}"
-                        .formatted(agendaId))).andExpect(status().isNoContent());
+                ("\"todaySummary\":{\"requestRev\":null,\"final\":true,\"agendas\":[{\"agendaId\":%d,\"status\":\"UNDECIDED\",\"statusReason\":null,"
+                        + "\"decisionPoints\":[{\"decisionPointId\":%d,\"status\":\"UNDECIDED\",\"decisionText\":\"못 정함\",\"evidenceSeqs\":[1],\"edited\":false,\"needsCheck\":false}],"
+                        + "\"summary\":[{\"id\":\"k-1\",\"text\":\"배포 이야기\",\"evidenceSeqs\":[1],\"edited\":false,\"needsCheck\":false},"
+                        + "{\"id\":\"k-2\",\"text\":\"QA 이야기\",\"evidenceSeqs\":[2],\"edited\":false,\"needsCheck\":false}],"
+                        + "\"opinions\":[],\"todos\":[]}]}")
+                        .formatted(agendaId, decisionPointId))).andExpect(status().isNoContent());
 
         call(attendee, get("/api/meetings/" + meetingId + "/today-summary"), null)
                 .andExpect(jsonPath("$.data.final").value(true))
                 .andExpect(jsonPath("$.data.todaySummary.agendas[0].status").value("UNDECIDED"));
-        String revised = "{\"agendas\":[{\"agendaId\":%d,\"status\":\"UNDECIDED\",\"statusReason\":null,\"summary\":[],\"opinions\":[],"
-                .formatted(agendaId) + "\"todos\":[{\"id\":\"u-1\",\"task\":\"회의실 예약\",\"evidenceSeqs\":[],\"edited\":true}]}]}";
+        // 결정 내용과 요약 한 줄(k-1)을 고치고, k-2는 그대로, 할 일은 새로 넣는다. 근거를 바꿔 보내도 저장된 근거를 쓴다
+        String revised = ("{\"agendas\":[{\"agendaId\":%d,\"status\":\"UNDECIDED\",\"statusReason\":null,"
+                + "\"decisionPoints\":[{\"decisionPointId\":%d,\"status\":\"DECIDED\",\"decisionText\":\"30일 배포\",\"evidenceSeqs\":[9]}],"
+                + "\"summary\":[{\"id\":\"k-1\",\"text\":\"배포는 30일\",\"evidenceSeqs\":[]},"
+                + "{\"id\":\"k-2\",\"text\":\"QA 이야기\",\"evidenceSeqs\":[2],\"edited\":false,\"needsCheck\":false}],"
+                + "\"opinions\":[],\"todos\":[{\"task\":\"회의실 예약\",\"evidenceSeqs\":[5]}]}]}").formatted(agendaId, decisionPointId);
         call(attendee, put("/api/meetings/" + meetingId + "/today-summary"), revised).andExpect(status().isForbidden());
-        call(writer, put("/api/meetings/" + meetingId + "/today-summary"), revised).andExpect(status().isOk());
+        call(writer, put("/api/meetings/" + meetingId + "/today-summary"), revised.replace("\"agendaId\":" + agendaId, "\"agendaId\":999999"))
+                .andExpect(status().isBadRequest());
+        call(writer, put("/api/meetings/" + meetingId + "/today-summary"), revised).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.todaySummary.agendas[0].decisionPoints[0].edited").value(true))
+                .andExpect(jsonPath("$.data.todaySummary.agendas[0].decisionPoints[0].evidenceSeqs").value(contains(1)))
+                .andExpect(jsonPath("$.data.todaySummary.agendas[0].summary[0].edited").value(true))
+                .andExpect(jsonPath("$.data.todaySummary.agendas[0].summary[0].evidenceSeqs").value(contains(1)))
+                .andExpect(jsonPath("$.data.todaySummary.agendas[0].summary[1].edited").value(false))
+                .andExpect(jsonPath("$.data.todaySummary.agendas[0].todos[0].id").value("u-1"))
+                .andExpect(jsonPath("$.data.todaySummary.agendas[0].todos[0].edited").value(true))
+                .andExpect(jsonPath("$.data.todaySummary.agendas[0].todos[0].evidenceSeqs").isEmpty());
+        // 다시 고쳐도 한 번 켜진 표시는 남고, 앞서 넣은 u-1은 그대로 두고 새 항목은 u-2가 된다
+        String marked = call(writer, get("/api/meetings/" + meetingId + "/today-summary"), null).andReturn().getResponse()
+                .getContentAsString();
+        String again = JsonPath.parse((Object) JsonPath.read(marked, "$.data.todaySummary")).jsonString()
+                .replace("\"todos\":[", "\"todos\":[{\"task\":\"자료 공유\"},");
+        call(writer, put("/api/meetings/" + meetingId + "/today-summary"), again).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.todaySummary.agendas[0].summary[0].edited").value(true))
+                .andExpect(jsonPath("$.data.todaySummary.agendas[0].todos[*].id").value(contains("u-2", "u-1")));
 
         mockMvc.perform(get("/internal/meetings/" + meetingId + "/draft-source"))
                 .andExpect(jsonPath("$.data.ready").value(true))
                 .andExpect(jsonPath("$.data.agendas[0].title").value("배포 일정"))
                 .andExpect(jsonPath("$.data.agendas[0].decisionPoints[*].text").value(contains("배포 날짜", "QA 담당")))
                 .andExpect(jsonPath("$.data.agendas[0].decisionPoints[1].position").value(2))
-                .andExpect(jsonPath("$.data.summary.agendas[0].todos[0].task").value("회의실 예약"));
+                .andExpect(jsonPath("$.data.summary.agendas[0].todos[*].task").value(contains("자료 공유", "회의실 예약")))
+                // 확정된 줄만 (말하는 중인 줄 3은 빠진다)
+                .andExpect(jsonPath("$.data.transcripts[*].seq").value(contains(1, 2)))
+                .andExpect(jsonPath("$.data.transcripts[0].text").value("테라폼으로 올리죠"))
+                .andExpect(jsonPath("$.data.transcripts[1].lowConfidence").value(true));
     }
 
     @Test
@@ -207,8 +284,11 @@ class AgendaBoardTest extends ApiTestSupport {
         awaitKind("batches", 1);
         call(writer, put("/api/meetings/" + meetingId + "/agendas/" + agendaId + "/decision-points/" + decisionPointId + "/decision"),
                 "{\"decisionText\":\"30일 배포\",\"evidenceSeqs\":[1]}").andExpect(status().isOk());
+        call(writer, put("/api/meetings/" + meetingId + "/agendas/" + agendaId + "/decision-points/" + decisionPointId + "/status"),
+                "{\"status\":\"UNDECIDED\"}").andExpect(status().isOk());
         call(writer, post("/api/meetings/" + meetingId + "/off-topic/dismiss"), null).andExpect(status().isOk());
         awaitKind("decision-edits", 1);
+        awaitKind("status-edits", 1);
         awaitKind("off-topic-actions", 1);
 
         // ai-service 재시작: 다음 줄 묶음에 1번부터 다시 달라고 답한다
@@ -217,6 +297,8 @@ class AgendaBoardTest extends ApiTestSupport {
                 "{\"segments\":[{\"seq\":2,\"rev\":1,\"text\":\"둘째 줄\",\"startMs\":3000,\"endMs\":4000,\"final\":true}]}");
         awaitKind("agendas", 2);
         awaitKind("decision-edits", 2);
+        String replayedStatus = awaitKind("status-edits", 2);
+        assertThat(JsonPath.<String>read(replayedStatus, "$.edits[0].status")).isEqualTo("UNDECIDED");
         String replayed = awaitKind("off-topic-actions", 2);
         assertThat(JsonPath.<Integer>read(replayed, "$.atMs")).isEqualTo(2000);   // 다시 보낼 때는 무시한 시각을 담는다
         awaitKind("batches", 3);
@@ -224,6 +306,35 @@ class AgendaBoardTest extends ApiTestSupport {
         int resentBatch = kinds.lastIndexOf("batches");
         assertThat(kinds.lastIndexOf("agendas")).isLessThan(resentBatch);
         assertThat(kinds.lastIndexOf("decision-edits")).isLessThan(resentBatch);
+        // 결정 내용과 상태는 고친 순서(rev)대로 다시 보낸다. 여기서는 결정 내용을 먼저 고쳤다
+        assertThat(kinds.lastIndexOf("status-edits")).isGreaterThan(kinds.lastIndexOf("decision-edits")).isLessThan(resentBatch);
+    }
+
+    @Test
+    void ai_service가_재시작하면_AI에게_맡긴_뒤_고친_결정_내용을_상태보다_나중에_다시_보낸다() throws Exception {
+        start();
+        await("agendas", body -> true);
+        internalPost("/internal/meetings/" + meetingId + "/transcripts",
+                "{\"segments\":[{\"seq\":1,\"rev\":1,\"text\":\"첫 줄\",\"startMs\":1000,\"endMs\":2000,\"final\":true}]}");
+        awaitKind("batches", 1);
+        String pointPath = "/api/meetings/" + meetingId + "/agendas/" + agendaId + "/decision-points/" + decisionPointId;
+        call(writer, put(pointPath + "/status"), "{\"status\":\"AUTO\"}").andExpect(status().isOk());
+        awaitKind("status-edits", 1);
+        call(writer, put(pointPath + "/decision"), "{\"decisionText\":\"30일 배포\",\"evidenceSeqs\":[1]}")
+                .andExpect(status().isOk());
+        awaitKind("decision-edits", 1);
+
+        // ai-service 재시작: 저장된 AUTO가 고친 결정 내용보다 나중에 가면 고친 글이 풀린다
+        FakeAiService.conflictOnce(1);
+        internalPost("/internal/meetings/" + meetingId + "/transcripts",
+                "{\"segments\":[{\"seq\":2,\"rev\":1,\"text\":\"둘째 줄\",\"startMs\":3000,\"endMs\":4000,\"final\":true}]}");
+        awaitKind("status-edits", 2);
+        String replayed = awaitKind("decision-edits", 2);
+        assertThat(JsonPath.<String>read(replayed, "$.edits[0].decisionText")).isEqualTo("30일 배포");
+        awaitKind("batches", 3);
+        List<String> kinds = FakeAiService.receivedKinds(meetingId);
+        assertThat(kinds.lastIndexOf("status-edits")).isLessThan(kinds.lastIndexOf("decision-edits"))
+                .isLessThan(kinds.lastIndexOf("batches"));
     }
 
     private void start() throws Exception {
@@ -238,6 +349,14 @@ class AgendaBoardTest extends ApiTestSupport {
                    "summary":[],"opinions":[],"todos":[]}],
                  "offTopic":%s,"leftover":null,"todaySummary":null}"""
                 .formatted(meetingId, version, agendaId, agendaId, status, decisionPointId, offTopic);
+    }
+
+    /** meetingId는 숫자로도 온다 */
+    private String terms(long version, boolean isFinal, String term) {
+        return """
+                {"meetingId":%d,"version":%d,"final":%b,
+                 "terms":[{"id":"t-8cb45d027f27","term":"%s","aliases":[],"text":"뜻","origin":"AI_EXPLAIN","firstSeq":3,
+                   "byRole":{"dev":"짧은 뜻"}}]}""".formatted(meetingId, version, isFinal, term);
     }
 
     private ResultActions internalPut(String kind, String body) throws Exception {

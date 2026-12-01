@@ -15,7 +15,9 @@ public record TermCorrectionsRequest(
     /**
      * @param heard STT가 들은 말
      * @param fixed AI가 고친 말
+     * @param reading 고친 말이 영어일 때 한글 읽는 소리 (Terraform → 테라폼). 없어도 된다 (SCRUM-475)
      */
-    public record Correction(@NotBlank @Size(max = 100) String heard, @NotBlank @Size(max = 100) String fixed) {
+    public record Correction(@NotBlank @Size(max = 100) String heard, @NotBlank @Size(max = 100) String fixed,
+                             @Size(max = 100) String reading) {
     }
 }

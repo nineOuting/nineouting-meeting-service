@@ -171,7 +171,7 @@ public class AgendaBoardService {
         if (body != null) {
             for (JsonNode term : body.path("terms")) {
                 if (term.path("heardAs").isString() && term.path("term").isString()) {
-                    TermRules.of(term.path("heardAs").asString(), term.path("term").asString()).ifPresent(terms::add);
+                    terms.addAll(TermRules.of(term.path("heardAs").asString(), term.path("term").asString()));
                 }
             }
         }

@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -13,9 +12,12 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>고친 결과가 한글: 그 말이 발음, 표기 없음, 핫워드. 잘못 들은 말을 고친 경우만 보려고 들은 말도 한글이고
  *       글자 수가 같으며 3글자 이상일 때만 (정리해요 → 정리했어요 같은 문장 다듬기는 넘긴다)</li>
- *   <li>대문자 약어: 알파벳을 한 글자씩 한글로 읽은 것이 발음, 약어가 표기, 핫워드 (LLM → 엘엘엠)</li>
- *   <li>그 밖의 영어: 정확한 발음을 몰라 들은 말을 발음으로, 영어를 표기로, 핫워드 아님 (단어장에만)</li>
+ *   <li>대문자 약어: 알파벳을 한 글자씩 한글로 읽은 것이 발음, 약어가 표기, 핫워드 (LLM → 엘엘엠).
+ *       들은 말이 한글이고 그 발음과 다르면 들은 말도 표기 바꾸기에만 쓴다 (엘렘 → LLM, 핫워드 아님. SCRUM-475)</li>
+ *   <li>그 밖의 영어: AI 교정이 한글 읽는 소리(reading)를 주면 그것이 발음, 핫워드 (테라폼 → Terraform).
+ *       들은 말은 표기 바꾸기에만 쓴다. reading이 없으면 들은 말만, 핫워드 아님 (SCRUM-475)</li>
  * </ul>
+ * 핫워드가 아닌 행(잘못 들은 말)은 STT가 인식에는 쓰지 않고, 같은 말로 다시 들었을 때 표기만 바꾼다.
  * 비교 전에 두 말에 똑같이 붙은 조사를 뗀다 (엘렘을 → LLM을 이면 엘렘 → LLM).
  */
 public final class TermRules {
@@ -80,10 +82,19 @@ public final class TermRules {
         return changed.stream().flatMap(pair -> of(pair[0], pair[1]).stream()).toList();
     }
 
-    /** 들은 말(heard)을 고친 말(fixed)로 바꿨을 때의 용어. 규칙에 맞지 않으면 빈 값 */
-    public static Optional<Term> of(String heard, String fixed) {
+    /** 들은 말(heard)을 고친 말(fixed)로 바꿨을 때의 용어 (reading 없이). 규칙에 맞지 않으면 빈 목록 */
+    public static List<Term> of(String heard, String fixed) {
+        return of(heard, fixed, null);
+    }
+
+    /**
+     * 들은 말(heard)을 고친 말(fixed)로 바꿨을 때의 용어. 규칙에 맞지 않으면 빈 목록.
+     *
+     * @param reading 고친 말이 영어일 때 AI 교정이 준 한글 읽는 소리. 없으면 null
+     */
+    public static List<Term> of(String heard, String fixed, String reading) {
         if (heard == null || fixed == null) {
-            return Optional.empty();
+            return List.of();
         }
         String h = EDGE_PUNCTUATION.matcher(heard.strip()).replaceAll("");
         String f = EDGE_PUNCTUATION.matcher(fixed.strip()).replaceAll("");
@@ -96,21 +107,33 @@ public final class TermRules {
             }
         }
         if (h.isEmpty() || f.isEmpty() || h.equals(f) || f.length() > MAX_LENGTH || h.length() > MAX_LENGTH) {
-            return Optional.empty();
+            return List.of();
         }
         if (HANGUL.matcher(f).matches()) {
             boolean misheard = HANGUL.matcher(h).matches() && h.length() == f.length()
                     && f.length() >= MIN_HANGUL_TERM_LENGTH;
-            return misheard ? Optional.of(new Term(f, null, true)) : Optional.empty();
+            return misheard ? List.of(new Term(f, null, true)) : List.of();
         }
         if (ACRONYM.matcher(f).matches() && !WORD_ACRONYMS.contains(f)) {
             StringBuilder pron = new StringBuilder();
             f.chars().forEach(c -> pron.append(ALPHABET.get((char) c)));
-            return Optional.of(new Term(pron.toString(), f, true));
+            return withHeard(new Term(pron.toString(), f, true), h);
         }
         if (ENGLISH.matcher(f).matches() && HANGUL.matcher(h).matches()) {
-            return Optional.of(new Term(h, f, false));
+            String r = reading == null ? "" : WHITESPACE.matcher(reading).replaceAll("");
+            if (HANGUL.matcher(r).matches() && r.length() <= MAX_LENGTH) {
+                return withHeard(new Term(r, f, true), h);
+            }
+            return List.of(new Term(h, f, false));
         }
-        return Optional.empty();
+        return List.of();
+    }
+
+    /** 발음 행에 더해, 들은 말이 한글이고 그 발음과 다르면 들은 말을 표기 바꾸기에만 쓰는 행 */
+    private static List<Term> withHeard(Term term, String heard) {
+        if (!HANGUL.matcher(heard).matches() || heard.equals(term.pron())) {
+            return List.of(term);
+        }
+        return List.of(term, new Term(heard, term.display(), false));
     }
 }

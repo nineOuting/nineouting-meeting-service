@@ -19,6 +19,38 @@ class TermRulesTest {
     }
 
     @Test
+    void 대문자_약어의_잘못_들은_말은_표기_바꾸기에만_쓴다() {
+        assertThat(TermRules.of("엘렘", "LLM"))
+                .containsExactly(new Term("엘엘엠", "LLM", true), new Term("엘렘", "LLM", false));
+        assertThat(TermRules.of("엘엘에이", "LLM"))
+                .containsExactly(new Term("엘엘엠", "LLM", true), new Term("엘엘에이", "LLM", false));
+        // 두 말의 조사가 다르면(엘엘에이가 → LLM이) 지금처럼 만들지 않는다
+        assertThat(TermRules.of("엘엘에이가", "LLM이")).isEmpty();
+        // 들은 말이 알파벳 발음 그대로면 한 행만
+        assertThat(TermRules.of("엘엘엠", "LLM")).containsExactly(new Term("엘엘엠", "LLM", true));
+        // 들은 말이 한글이 아니면 발음 행만
+        assertThat(TermRules.of("LMM", "LLM")).containsExactly(new Term("엘엘엠", "LLM", true));
+    }
+
+    @Test
+    void 영어의_한글_읽는_소리가_있으면_발음으로_쓰고_핫워드다() {
+        assertThat(TermRules.of("테로폰", "Terraform", "테라폼"))
+                .containsExactly(new Term("테라폼", "Terraform", true), new Term("테로폰", "Terraform", false));
+        // 읽는 소리의 띄어쓰기는 뺀다
+        assertThat(TermRules.of("피지백터", "pgvector", "피지 벡터"))
+                .containsExactly(new Term("피지벡터", "pgvector", true), new Term("피지백터", "pgvector", false));
+        // 들은 말이 읽는 소리 그대로면 한 행만
+        assertThat(TermRules.of("테라폼", "Terraform", "테라폼")).containsExactly(new Term("테라폼", "Terraform", true));
+        // 읽는 소리가 없거나 한글이 아니면 지금처럼 들은 말만, 핫워드 아님
+        assertThat(TermRules.of("테로폰", "Terraform", null)).containsExactly(new Term("테로폰", "Terraform", false));
+        assertThat(TermRules.of("테로폰", "Terraform", "terraform")).containsExactly(new Term("테로폰", "Terraform", false));
+        assertThat(TermRules.of("테로폰", "Terraform", " ")).containsExactly(new Term("테로폰", "Terraform", false));
+        // 대문자 약어와 한글은 읽는 소리를 쓰지 않는다
+        assertThat(TermRules.of("엘렘", "LLM", "엘엘엠")).contains(new Term("엘엘엠", "LLM", true));
+        assertThat(TermRules.of("플라워드", "플라우드", "플라우드")).containsExactly(new Term("플라우드", null, true));
+    }
+
+    @Test
     void 그_밖의_영어는_들은_말이_발음이고_핫워드가_아니다() {
         assertThat(TermRules.of("피지백터", "pgvector")).contains(new Term("피지백터", "pgvector", false));
         // 단어로 읽는 약어도 발음을 몰라 같은 방식
@@ -49,7 +81,8 @@ class TermRulesTest {
     @Test
     void 줄을_고친_앞뒤는_단어끼리_맞대어_바뀐_것만_본다() {
         assertThat(TermRules.fromEdit("엘렘을 써서 플라워드에 넣어요", "LLM을 써서 플라우드에 넣어요"))
-                .containsExactly(new Term("엘엘엠", "LLM", true), new Term("플라우드", null, true));
+                .containsExactly(new Term("엘엘엠", "LLM", true), new Term("엘렘", "LLM", false),
+                        new Term("플라우드", null, true));
     }
 
     @Test

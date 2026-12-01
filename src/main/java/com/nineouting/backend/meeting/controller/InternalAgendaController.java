@@ -2,11 +2,15 @@ package com.nineouting.backend.meeting.controller;
 
 import com.nineouting.backend.common.web.response.ApiResponse;
 import com.nineouting.backend.meeting.dto.DraftSourceResponse;
+import com.nineouting.backend.meeting.dto.TermCorrectionsRequest;
 import com.nineouting.backend.meeting.service.AgendaBoardService;
+import com.nineouting.backend.meeting.service.MeetingTermService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -21,6 +25,7 @@ import tools.jackson.databind.JsonNode;
 public class InternalAgendaController {
 
     private final AgendaBoardService agendaBoardService;
+    private final MeetingTermService meetingTermService;
 
     /** ai-service → 줄별 안건 분류 (agenda-contract.md) */
     @PutMapping("/internal/meetings/{meetingId}/agenda-classification")
@@ -47,5 +52,13 @@ public class InternalAgendaController {
     @GetMapping("/internal/meetings/{meetingId}/draft-source")
     public ApiResponse<DraftSourceResponse> draftSource(@PathVariable Long meetingId) {
         return ApiResponse.ok(agendaBoardService.draftSource(meetingId));
+    }
+
+    /** REQ-227 minutes-service → AI 회의록 초안이 고친 받아쓰기를 STT 용어로 쌓는다. 회의가 없으면 404 */
+    @PostMapping("/internal/meetings/{meetingId}/term-corrections")
+    public ResponseEntity<Void> termCorrections(@PathVariable Long meetingId,
+                                                @Valid @RequestBody TermCorrectionsRequest request) {
+        meetingTermService.learnMinutesCorrections(meetingId, request.corrections());
+        return ResponseEntity.noContent().build();
     }
 }

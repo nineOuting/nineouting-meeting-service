@@ -2,6 +2,7 @@ package com.nineouting.backend.meeting.service;
 
 import com.nineouting.backend.common.web.error.BusinessException;
 import com.nineouting.backend.common.web.error.CommonErrorCode;
+import com.nineouting.backend.meeting.domain.TermSource;
 import com.nineouting.backend.meeting.domain.TranscriptLine;
 import com.nineouting.backend.meeting.dto.RoomMessage;
 import com.nineouting.backend.meeting.dto.TranscriptLineResponse;
@@ -26,6 +27,7 @@ public class TranscriptService {
 
     private final TranscriptLineRepository lineRepository;
     private final MeetingAccess access;
+    private final MeetingTermService termService;
     private final ApplicationEventPublisher events;
     private final Clock clock;
 
@@ -68,11 +70,13 @@ public class TranscriptService {
                 .toList();
     }
 
-    /** REQ-083. 회의록 작성자, 진행 중. 확정된 줄만 고친다 */
+    /** REQ-083. 회의록 작성자, 진행 중. 확정된 줄만 고친다. REQ-227 STT 원문(없으면 고치기 전 글)과 비교해 고친 단어를 용어로 쌓는다 */
     @Transactional
     public TranscriptLineResponse edit(Long meetingId, Long userId, int seq, String text) {
         TranscriptLine line = requireEditable(meetingId, userId, seq);
+        String before = line.getRawText() != null ? line.getRawText() : line.getText();
         line.editText(text, now());
+        termService.learn(meetingId, TermRules.fromEdit(before, text), TermSource.USER);
         TranscriptLineResponse response = TranscriptLineResponse.from(line);
         events.publishEvent(RoomEvent.send(meetingId, RoomMessage.transcriptEdited(response)));
         return response;

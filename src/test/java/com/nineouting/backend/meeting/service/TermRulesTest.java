@@ -1,0 +1,60 @@
+package com.nineouting.backend.meeting.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.nineouting.backend.meeting.service.TermRules.Term;
+import org.junit.jupiter.api.Test;
+
+/** REQ-227 고친 단어 → STT 용어 규칙 (AI팀 합의) */
+class TermRulesTest {
+
+    @Test
+    void 한글로_고치면_고친_말이_발음이고_핫워드다() {
+        assertThat(TermRules.of("플라워드", "플라우드")).contains(new Term("플라우드", null, true));
+    }
+
+    @Test
+    void 대문자_약어는_알파벳을_한글로_읽어_발음을_만든다() {
+        assertThat(TermRules.of("엘렘", "LLM")).contains(new Term("엘엘엠", "LLM", true));
+    }
+
+    @Test
+    void 그_밖의_영어는_들은_말이_발음이고_핫워드가_아니다() {
+        assertThat(TermRules.of("피지백터", "pgvector")).contains(new Term("피지백터", "pgvector", false));
+        // 단어로 읽는 약어도 발음을 몰라 같은 방식
+        assertThat(TermRules.of("나사", "NASA")).contains(new Term("나사", "NASA", false));
+    }
+
+    @Test
+    void 두_말에_똑같이_붙은_조사와_문장부호는_떼고_본다() {
+        assertThat(TermRules.of("엘렘을", "LLM을")).contains(new Term("엘엘엠", "LLM", true));
+        assertThat(TermRules.of("테로폰에서,", "Terraform에서")).contains(new Term("테로폰", "Terraform", false));
+        // 조사가 아닌 같은 끝 글자는 떼지 않는다
+        assertThat(TermRules.of("플라워드", "플라우드")).contains(new Term("플라우드", null, true));
+    }
+
+    @Test
+    void 규칙에_맞지_않으면_만들지_않는다() {
+        assertThat(TermRules.of("배포", "배포")).isEmpty();
+        assertThat(TermRules.of("배포.", "배포")).isEmpty();
+        assertThat(TermRules.of("pg", "pgvector")).isEmpty();
+        assertThat(TermRules.of("테로 폰", "Terraform")).isEmpty();
+        assertThat(TermRules.of("엘엘엠", "LLM 모델")).isEmpty();
+        // 한글끼리는 잘못 들은 말을 고친 것만 (글자 수 같고 3글자 이상)
+        assertThat(TermRules.of("정리해요", "정리했어요")).isEmpty();
+        assertThat(TermRules.of("갔다", "간다")).isEmpty();
+        assertThat(TermRules.of("LLM", "엘엘엠")).isEmpty();
+    }
+
+    @Test
+    void 줄을_고친_앞뒤는_단어끼리_맞대어_바뀐_것만_본다() {
+        assertThat(TermRules.fromEdit("엘렘을 써서 플라워드에 넣어요", "LLM을 써서 플라우드에 넣어요"))
+                .containsExactly(new Term("엘엘엠", "LLM", true), new Term("플라우드", null, true));
+    }
+
+    @Test
+    void 띄어쓰기를_바꾸거나_문장을_많이_다듬으면_넘긴다() {
+        assertThat(TermRules.fromEdit("배포 는 목요일", "배포는 목요일")).isEmpty();
+        assertThat(TermRules.fromEdit("가 나 다 라", "마 바 사 아")).isEmpty();
+    }
+}

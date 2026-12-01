@@ -70,12 +70,26 @@ class TermRulesTest {
         assertThat(TermRules.of("배포", "배포")).isEmpty();
         assertThat(TermRules.of("배포.", "배포")).isEmpty();
         assertThat(TermRules.of("pg", "pgvector")).isEmpty();
-        assertThat(TermRules.of("테로 폰", "Terraform")).isEmpty();
         assertThat(TermRules.of("엘엘엠", "LLM 모델")).isEmpty();
         // 한글끼리는 잘못 들은 말을 고친 것만 (글자 수 같고 3글자 이상)
         assertThat(TermRules.of("정리해요", "정리했어요")).isEmpty();
         assertThat(TermRules.of("갔다", "간다")).isEmpty();
         assertThat(TermRules.of("LLM", "엘엘엠")).isEmpty();
+    }
+
+    @Test
+    void 들은_말의_띄어쓰기는_빼고_영어_표기는_여러_낱말도_받는다() {
+        assertThat(TermRules.of("테로 폰", "Terraform")).containsExactly(new Term("테로폰", "Terraform", false));
+        assertThat(TermRules.of("알고 시디", "ArgoCD", "아르고 시디"))
+                .containsExactly(new Term("아르고시디", "ArgoCD", true), new Term("알고시디", "ArgoCD", false));
+        assertThat(TermRules.of("깃 허브 액션", "GitHub  Actions", "깃허브 액션스"))
+                .containsExactly(new Term("깃허브액션스", "GitHub Actions", true), new Term("깃허브액션", "GitHub Actions", false));
+        // 약어도 띄어 쓴 들은 말을 붙여 본다: 알파벳 발음과 같으면 한 행
+        assertThat(TermRules.of("에이 더블유 에스", "AWS")).containsExactly(new Term("에이더블유에스", "AWS", true));
+        // 한글끼리도 붙여서 글자 수를 센다
+        assertThat(TermRules.of("쿠버 내티스", "쿠버네티스")).containsExactly(new Term("쿠버네티스", null, true));
+        // 한글이 섞인 표기는 여전히 받지 않는다
+        assertThat(TermRules.of("엘엘엠 모델", "LLM 모델")).isEmpty();
     }
 
     @Test

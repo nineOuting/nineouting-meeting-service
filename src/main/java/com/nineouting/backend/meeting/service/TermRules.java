@@ -18,6 +18,8 @@ import java.util.regex.Pattern;
  *       들은 말은 표기 바꾸기에만 쓴다. reading이 없으면 들은 말만, 핫워드 아님 (SCRUM-475)</li>
  * </ul>
  * 핫워드가 아닌 행(잘못 들은 말)은 STT가 인식에는 쓰지 않고, 같은 말로 다시 들었을 때 표기만 바꾼다.
+ * 들은 말과 reading의 띄어쓰기는 뺀다 (알고 시디 → 알고시디). STT 전사의 띄어쓰기는 흔들리고, STT 단어장도 띄어쓰기를 무시하고
+ * 맞춘다. 영어 표기는 띄어 쓴 여러 낱말도 받는다 (GitHub Actions). 줄 수정은 낱말끼리 맞대므로 영향이 없다 (SCRUM-475)
  * 비교 전에 두 말에 똑같이 붙은 조사를 뗀다 (엘렘을 → LLM을 이면 엘렘 → LLM).
  */
 public final class TermRules {
@@ -49,7 +51,7 @@ public final class TermRules {
 
     private static final Pattern HANGUL = Pattern.compile("[가-힣]+");
     private static final Pattern ACRONYM = Pattern.compile("[A-Z]{2,10}");
-    private static final Pattern ENGLISH = Pattern.compile("[A-Za-z][A-Za-z0-9.+#-]*");
+    private static final Pattern ENGLISH = Pattern.compile("[A-Za-z][A-Za-z0-9.+#-]*(?: [A-Za-z][A-Za-z0-9.+#-]*)*");
     private static final Pattern EDGE_PUNCTUATION = Pattern.compile("^[\\p{Punct}…“”‘’]+|[\\p{Punct}…“”‘’]+$");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
@@ -106,6 +108,8 @@ public final class TermRules {
                 break;
             }
         }
+        h = WHITESPACE.matcher(h).replaceAll("");
+        f = WHITESPACE.matcher(f).replaceAll(" ");
         if (h.isEmpty() || f.isEmpty() || h.equals(f) || f.length() > MAX_LENGTH || h.length() > MAX_LENGTH) {
             return List.of();
         }

@@ -3,6 +3,7 @@ package com.nineouting.backend.meeting.repository;
 import com.nineouting.backend.meeting.domain.MeetingTerm;
 import com.nineouting.backend.meeting.domain.TermScope;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -45,4 +46,15 @@ public interface MeetingTermRepository extends JpaRepository<MeetingTerm, Long> 
             on conflict (scope_type, scope_id) do update set version = meeting_term_versions.version + 1""",
             nativeQuery = true)
     void bumpVersion(String scopeType, Long scopeId);
+
+    /** 지운 범위의 용어 (REQ-058 폴더 삭제) */
+    @Modifying
+    @Query(value = "delete from meeting_terms where scope_type = :scopeType and scope_id in (:scopeIds)", nativeQuery = true)
+    void deleteByScope(String scopeType, Collection<Long> scopeIds);
+
+    /** 지운 범위의 버전. 같은 번호의 범위가 다시 생기지 않으니 0부터 다시 세도 된다 */
+    @Modifying
+    @Query(value = "delete from meeting_term_versions where scope_type = :scopeType and scope_id in (:scopeIds)",
+            nativeQuery = true)
+    void deleteVersions(String scopeType, Collection<Long> scopeIds);
 }

@@ -80,9 +80,13 @@ public class TranscriptLine {
         return finalLine && !deleted;
     }
 
-    /** 작성자가 고친 줄은 더 이상 불확실하지 않다. kind는 ai-service가 다시 판별한다 */
+    /**
+     * 작성자가 고친 줄은 더 이상 불확실하지 않다. kind는 ai-service가 다시 판별한다.
+     * 원문은 비운다: 다음 수정은 이번에 고친 글과 비교해 새로 고친 단어만 용어로 센다 (REQ-227)
+     */
     public void editText(String text, LocalDateTime now) {
         this.text = text;
+        this.rawText = null;
         this.lowConfidence = false;
         this.rev++;
         this.updatedAt = now;

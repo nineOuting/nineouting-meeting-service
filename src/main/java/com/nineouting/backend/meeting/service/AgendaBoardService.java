@@ -11,6 +11,7 @@ import com.nineouting.backend.meeting.domain.AgendaStatus;
 import com.nineouting.backend.meeting.domain.LineAgenda;
 import com.nineouting.backend.meeting.domain.Meeting;
 import com.nineouting.backend.meeting.domain.MeetingStatus;
+import com.nineouting.backend.meeting.domain.TermSource;
 import com.nineouting.backend.meeting.domain.TranscriptLine;
 import com.nineouting.backend.meeting.dto.AgendaBoardResponse;
 import com.nineouting.backend.meeting.dto.AgendaItemEditRequest;
@@ -29,6 +30,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -78,6 +80,7 @@ public class AgendaBoardService {
     private final MeetingRepository meetingRepository;
     private final TranscriptLineRepository transcriptLineRepository;
     private final MeetingAccess access;
+    private final MeetingTermService termService;
     private final ApplicationEventPublisher events;
     private final JsonMapper jsonMapper;
     private final TransactionTemplate transactionTemplate;
@@ -141,7 +144,8 @@ public class AgendaBoardService {
 
     /**
      * REQ-191 전사 속 용어 목록 (PUT /internal/meetings/{id}/transcript-terms). 늘 전체가 오고, 회의가 끝난 뒤
-     * final로 한 번 더 온다. 모르는 칸이 더해질 수 있으므로 본문은 그대로 두고 그대로 보낸다
+     * final로 한 번 더 온다. 모르는 칸이 더해질 수 있으므로 본문은 그대로 두고 그대로 보낸다.
+     * REQ-227 용어에 heardAs(STT가 들은 말)가 있으면 STT 용어로 쌓는다. 목록이 늘 전체로 오므로 처음 본 것만 센다
      */
     @Transactional
     public void receiveTerms(Long meetingId, JsonNode body) {
@@ -151,10 +155,27 @@ public class AgendaBoardService {
         if (!body.path("terms").isArray()) {
             throw new BusinessException(CommonErrorCode.INVALID_INPUT, "terms가 없습니다");
         }
-        if (!lockOrCreate(meetingId).applyTerms(version, jsonMapper.writeValueAsString(body))) {
+        AgendaState state = lockOrCreate(meetingId);
+        Set<TermRules.Term> seen = heardTerms(state.getTerms() == null ? null : jsonMapper.readTree(state.getTerms()));
+        if (!state.applyTerms(version, jsonMapper.writeValueAsString(body))) {
             return;
         }
+        termService.learn(meetingId, heardTerms(body).stream().filter(term -> !seen.contains(term)).toList(),
+                TermSource.LLM_LIVE);
         events.publishEvent(RoomEvent.send(meetingId, RoomMessage.transcriptTerms(body)));
+    }
+
+    /** 전사 속 용어 목록에서 heardAs → term 으로 고친 것 */
+    private static Set<TermRules.Term> heardTerms(JsonNode body) {
+        Set<TermRules.Term> terms = new HashSet<>();
+        if (body != null) {
+            for (JsonNode term : body.path("terms")) {
+                if (term.path("heardAs").isString() && term.path("term").isString()) {
+                    TermRules.of(term.path("heardAs").asString(), term.path("term").asString()).ifPresent(terms::add);
+                }
+            }
+        }
+        return terms;
     }
 
     // ---- 화면 ----

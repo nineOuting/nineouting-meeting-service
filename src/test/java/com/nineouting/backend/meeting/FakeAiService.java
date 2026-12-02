@@ -3,12 +3,16 @@ package com.nineouting.backend.meeting;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -30,6 +34,13 @@ public final class FakeAiService {
     private static final AtomicReference<String> CHAT_ANSWER = new AtomicReference<>(
             "{\"status\":\"no_result\",\"basis\":null,\"answer\":\"회의 자료에서 찾을 수 없어요\",\"citations\":[],\"errorCode\":null}");
     private static final AtomicInteger CHAT_STATUS = new AtomicInteger(200);
+    /** 흘려 보내기에서 이 자리에 오면 받는 쪽이 끊을 때까지 ping을 보낸다 (최대 30초) */
+    public static final String HOLD = "HOLD";
+    /** SCRUM-472 챗봇 흘려 보내기 (POST /internal/rag/chat/stream). 200이면 이 조각들을 차례로 보낸다 */
+    private static final AtomicReference<List<String>> CHAT_STREAM = new AtomicReference<>(List.of());
+    private static final AtomicInteger CHAT_STREAM_STATUS = new AtomicInteger(200);
+    /** 흘려 보내다 받는 쪽이 연결을 끊으면 내려간다 */
+    private static final AtomicReference<CountDownLatch> CHAT_STREAM_CLOSED = new AtomicReference<>(new CountDownLatch(1));
     /** null이 아니면 문서 넣기를 이 본문의 400으로 거절한다 */
     private static final AtomicReference<String> INGEST_REJECT = new AtomicReference<>();
     /** minutes-service 대신: 폴더 번호 → 작성 완료 회의록 번호 (GET /internal/minutes/rag-docs) */
@@ -42,6 +53,12 @@ public final class FakeAiService {
             throw new UncheckedIOException(e);
         }
         SERVER.createContext("/", FakeAiService::handle);
+        // 흘려 보내기는 연결을 붙잡고 있으므로 요청마다 따로 처리한다 (다른 테스트의 요청이 막히지 않게)
+        SERVER.setExecutor(Executors.newCachedThreadPool(runnable -> {
+            Thread thread = new Thread(runnable, "fake-ai-service");
+            thread.setDaemon(true);
+            return thread;
+        }));
         SERVER.start();
     }
 
@@ -69,6 +86,18 @@ public final class FakeAiService {
     public static void chatAnswer(int status, String body) {
         CHAT_STATUS.set(status);
         CHAT_ANSWER.set(body);
+    }
+
+    /** 흘려 보내기 응답. 200이면 parts(SSE 원문 조각, 또는 HOLD)를 차례로 보내고 닫는다 */
+    public static void chatStream(int status, String... parts) {
+        CHAT_STREAM_STATUS.set(status);
+        CHAT_STREAM.set(List.of(parts));
+        CHAT_STREAM_CLOSED.set(new CountDownLatch(1));
+    }
+
+    /** 흘려 보내던 중 받는 쪽이 연결을 끊었는지 (seconds 안에) */
+    public static boolean awaitChatStreamClosed(long seconds) throws InterruptedException {
+        return CHAT_STREAM_CLOSED.get().await(seconds, TimeUnit.SECONDS);
     }
 
     public static void rejectIngest(String body) {
@@ -136,7 +165,11 @@ public final class FakeAiService {
             respond(exchange, 400, reject);
             return;
         }
-        int status = path.equals("/internal/rag/chat") ? CHAT_STATUS.get() : STATUS.get();
+        int status = switch (path) {
+            case "/internal/rag/chat" -> CHAT_STATUS.get();
+            case "/internal/rag/chat/stream" -> CHAT_STREAM_STATUS.get();
+            default -> STATUS.get();
+        };
         if (status >= 300) {
             respond(exchange, status, "{\"error\":\"NOT_READY\"}");
             return;
@@ -145,8 +178,43 @@ public final class FakeAiService {
         switch (method + " " + path.replaceAll("/\\d+$", "/{id}")) {
             case "POST /internal/rag/documents" -> respond(exchange, 202, "{\"status\":\"accepted\"}");
             case "POST /internal/rag/chat" -> respond(exchange, 200, CHAT_ANSWER.get());
+            case "POST /internal/rag/chat/stream" -> stream(exchange);
             case "GET /internal/rag/documents/upload/{id}" -> respond(exchange, 404, "{\"error\":\"NOT_FOUND\"}");
             default -> respond(exchange, 204, "");
+        }
+    }
+
+    private static void stream(HttpExchange exchange) throws IOException {
+        exchange.getResponseHeaders().add("Content-Type", "text/event-stream; charset=utf-8");
+        exchange.sendResponseHeaders(200, 0);
+        OutputStream out = exchange.getResponseBody();
+        try {
+            for (String part : CHAT_STREAM.get()) {
+                if (HOLD.equals(part)) {
+                    hold(out);
+                } else {
+                    out.write(part.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
+            }
+        } catch (IOException e) {
+            CHAT_STREAM_CLOSED.get().countDown();
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private static void hold(OutputStream out) throws IOException {
+        long until = System.currentTimeMillis() + 30_000;
+        while (System.currentTimeMillis() < until) {
+            out.write(": ping\n\n".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
         }
     }
 

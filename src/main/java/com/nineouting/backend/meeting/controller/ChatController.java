@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /** REQ-185, 186 회의 중 챗봇: 내 대화 보기, 질문하기 (답이 나올 때까지 최대 60초) */
 @RestController
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class ChatController {
 
     private final ChatService chatService;
+    private final ChatStreamRelay chatStreamRelay;
 
     @GetMapping
     public ApiResponse<List<ChatMessageResponse>> history(@CurrentUser AuthenticatedUser user,
@@ -35,5 +37,15 @@ public class ChatController {
     public ApiResponse<ChatAnswerResponse> ask(@CurrentUser AuthenticatedUser user, @PathVariable Long meetingId,
                                                @Valid @RequestBody ChatRequest request) {
         return ApiResponse.ok(chatService.ask(meetingId, user.userId(), request.query()));
+    }
+
+    /**
+     * SCRUM-472 같은 질문의 답을 쓰는 대로 흘려 보낸다 (text/event-stream). 이벤트: delta {"text"}, 주석 줄 ping,
+     * 마지막에 done 한 번(POST의 data와 같은 모양). 참석자·진행 중 회의·입력 확인에서 걸리면 지금처럼 JSON 오류로 답한다
+     */
+    @PostMapping("/stream")
+    public SseEmitter askStream(@CurrentUser AuthenticatedUser user, @PathVariable Long meetingId,
+                                @Valid @RequestBody ChatRequest request) {
+        return chatStreamRelay.start(chatService.prepareQuestion(meetingId, user.userId(), request.query()));
     }
 }

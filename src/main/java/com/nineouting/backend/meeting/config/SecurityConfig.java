@@ -4,6 +4,7 @@ import com.nineouting.backend.common.apidocs.ApiDocsPaths;
 import com.nineouting.backend.common.security.handler.JsonAccessDeniedHandler;
 import com.nineouting.backend.common.security.handler.JsonAuthenticationEntryPoint;
 import com.nineouting.backend.common.security.jwt.JwtAuthenticationFilter;
+import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -36,6 +37,9 @@ public class SecurityConfig {
                 .formLogin(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
+                        // 챗봇 흘려 보내기(SseEmitter)가 끝날 때 오는 비동기 디스패치. 처음 요청에서 이미 확인했고,
+                        // STATELESS라 이 디스패치에는 인증 정보가 없어 막으면 응답이 깨진다 (SCRUM-472)
+                        .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
                         .requestMatchers(PUBLIC_PATHS).permitAll()
                         .requestMatchers(ApiDocsPaths.PUBLIC).permitAll()   // API 문서 (Swagger UI)
                         .anyRequest().authenticated())

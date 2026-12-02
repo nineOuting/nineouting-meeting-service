@@ -5,6 +5,7 @@ import com.nineouting.backend.common.client.UserSummary;
 import com.nineouting.backend.common.web.error.BusinessException;
 import com.nineouting.backend.meeting.client.AiRejectedException;
 import com.nineouting.backend.meeting.client.AiServiceException;
+import com.nineouting.backend.meeting.client.ChatStreamListener;
 import com.nineouting.backend.meeting.client.MinutesDocsClient;
 import com.nineouting.backend.meeting.client.RagClient;
 import com.nineouting.backend.meeting.config.AiFeedProperties;
@@ -95,7 +96,7 @@ public class ChatService {
 
     /** 질문 하나. 진행 중인 회의의 참석자만. ai-service를 기다리는 동안(최대 60초) DB 연결을 잡지 않는다 */
     public ChatAnswerResponse ask(Long meetingId, Long userId, String query) {
-        Prepared prepared = transactionTemplate.execute(status -> prepare(meetingId, userId, query.strip()));
+        Prepared prepared = prepareQuestion(meetingId, userId, query);
         if (!aiProperties.enabled()) {
             return ChatAnswerResponse.failed(UNAVAILABLE);
         }
@@ -110,10 +111,56 @@ public class ChatService {
             log.warn("챗봇 답을 받지 못했습니다 (meetingId={}): {}", meetingId, e.getMessage());
             return ChatAnswerResponse.failed(UNAVAILABLE);
         }
+        return finish(prepared, result);
+    }
+
+    /**
+     * 질문을 받을 수 있는지 보고(참석자, 진행 중인 회의) ai-service에 보낼 본문을 만든다. 흘려 보내기는 이것을 스트림을
+     * 열기 전에 불러, 여기서 생기는 오류를 지금처럼 JSON 오류로 답한다
+     */
+    public Prepared prepareQuestion(Long meetingId, Long userId, String query) {
+        return transactionTemplate.execute(status -> prepare(meetingId, userId, query.strip()));
+    }
+
+    /**
+     * 질문 하나를 흘려 보낸다 (회의 중 챗봇 스트리밍 명세 7장). 답 조각은 받는 대로 listener에 넘기고, 끝나면 {@link #ask}와
+     * 같은 규칙으로 저장한 결과를 돌려준다. 저장하는 답은 조각을 모은 글이 아니라 done의 answer다.
+     * done 없이 끊기거나 ai-service가 거절하면 failed(unavailable)로 저장하지 않는다.
+     * 화면이 연결을 끊으면 ai-service 연결도 닫고 저장하지 않으며 null을 돌려준다.
+     * 로그에는 걸린 시간, 조각 수, 끝난 방식만 남긴다 (명세 8장)
+     */
+    public ChatAnswerResponse askStream(Prepared prepared, ChatStreamListener listener) {
+        if (!aiProperties.enabled()) {
+            return ChatAnswerResponse.failed(UNAVAILABLE);
+        }
+        StreamStats stats = new StreamStats(listener, System.nanoTime());
+        JsonNode result = null;
+        String end;
+        try {
+            prepared.body().set("docs", docs(prepared));
+            result = ragClient.chatStream(prepared.body(), stats);
+            end = result == null ? "ai_closed" : "done";
+        } catch (ChatStreamClosedException e) {
+            end = "client_closed";
+        } catch (AiServiceException e) {
+            log.warn("챗봇 답을 흘려 받지 못했습니다 (meetingId={}): {}", prepared.meetingId(), e.getMessage());
+            end = "ai_error";
+        }
+        ChatAnswerResponse response = "client_closed".equals(end) ? null : finish(prepared, result);
+        log.info("챗봇 흘려 보내기 끝 (meetingId={}, end={}, status={}, errorCode={}, firstDeltaMs={}, deltas={}, tookMs={})",
+                prepared.meetingId(), end, response == null ? null : response.status(),
+                response == null ? null : response.errorCode(), stats.firstDeltaMs(), stats.deltas(), stats.elapsedMs());
+        return response;
+    }
+
+    /** ai-service 결과대로 끝낸다. answered, no_result면 질문과 답을 저장하고, 그 밖은 저장하지 않는다 */
+    private ChatAnswerResponse finish(Prepared prepared, JsonNode result) {
         String status = result == null ? "failed" : result.path("status").asString("failed");
         if (!"answered".equals(status) && !"no_result".equals(status)) {
             return ChatAnswerResponse.failed(result == null ? UNAVAILABLE : result.path("errorCode").asString(UNAVAILABLE));
         }
+        Long meetingId = prepared.meetingId();
+        Long userId = prepared.userId();
         String answer = result.path("answer").asString(NO_RESULT_TEXT);
         String basis = result.path("basis").isString() ? result.path("basis").asString() : null;
         String citations = jsonMapper.writeValueAsString(result.path("citations").isArray()
@@ -153,7 +200,7 @@ public class ChatService {
         body.set("liveSummary", liveSummary(meetingId));
         List<Long> materialIds = materialRepository.findByMeetingIdAndStatusOrderById(meetingId,
                 MeetingMaterial.Status.READY).stream().map(MeetingMaterial::getId).toList();
-        return new Prepared(query, meeting.getFolderId(), materialIds, body);
+        return new Prepared(meetingId, userId, query, meeting.getFolderId(), materialIds, body);
     }
 
     /** 이 회의의 사전 자료를 먼저, 같은 폴더의 작성 완료 회의록은 최근 회의부터 1,000개까지 (챗봇 명세 3.1) */
@@ -275,6 +322,53 @@ public class ChatService {
         }
     }
 
-    private record Prepared(String query, Long folderId, List<Long> materialIds, ObjectNode body) {
+    /** ai-service에 보낼 준비를 마친 질문. body에는 질문, 대화 기록, 진행 중 회의 내용이 들어 있다 (로그에 남기지 않는다) */
+    public record Prepared(Long meetingId, Long userId, String query, Long folderId, List<Long> materialIds,
+                           ObjectNode body) {
+
+        @Override
+        public String toString() {
+            return "Prepared[meetingId=" + meetingId + ", userId=" + userId + "]";
+        }
+    }
+
+    /** 흘려 보내기 로그용: 첫 조각까지 걸린 시간과 조각 수를 세며 그대로 넘긴다 */
+    private static final class StreamStats implements ChatStreamListener {
+
+        private final ChatStreamListener target;
+        private final long startedNanos;
+        private long firstDeltaNanos = -1;
+        private int deltas;
+
+        StreamStats(ChatStreamListener target, long startedNanos) {
+            this.target = target;
+            this.startedNanos = startedNanos;
+        }
+
+        @Override
+        public void delta(String text) {
+            if (firstDeltaNanos < 0) {
+                firstDeltaNanos = System.nanoTime();
+            }
+            deltas++;
+            target.delta(text);
+        }
+
+        @Override
+        public void ping() {
+            target.ping();
+        }
+
+        Long firstDeltaMs() {
+            return firstDeltaNanos < 0 ? null : (firstDeltaNanos - startedNanos) / 1_000_000;
+        }
+
+        int deltas() {
+            return deltas;
+        }
+
+        long elapsedMs() {
+            return (System.nanoTime() - startedNanos) / 1_000_000;
+        }
     }
 }

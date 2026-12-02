@@ -165,13 +165,14 @@ public class AgendaBoardService {
         events.publishEvent(RoomEvent.send(meetingId, RoomMessage.transcriptTerms(body)));
     }
 
-    /** 전사 속 용어 목록에서 heardAs → term 으로 고친 것 */
+    /** 전사 속 용어 목록에서 heardAs → term 으로 고친 것. 영어면 reading(한글 읽는 소리)을 발음으로 쓴다 (SCRUM-475) */
     private static Set<TermRules.Term> heardTerms(JsonNode body) {
         Set<TermRules.Term> terms = new HashSet<>();
         if (body != null) {
             for (JsonNode term : body.path("terms")) {
                 if (term.path("heardAs").isString() && term.path("term").isString()) {
-                    TermRules.of(term.path("heardAs").asString(), term.path("term").asString()).ifPresent(terms::add);
+                    String reading = term.path("reading").isString() ? term.path("reading").asString() : null;
+                    terms.addAll(TermRules.of(term.path("heardAs").asString(), term.path("term").asString(), reading));
                 }
             }
         }

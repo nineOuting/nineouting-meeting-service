@@ -88,7 +88,7 @@ public class MeetingTermService {
     @Transactional
     public void learnMinutesCorrections(Long meetingId, List<TermCorrectionsRequest.Correction> corrections) {
         learn(meetingId, corrections.stream()
-                .flatMap(correction -> TermRules.of(correction.heard(), correction.fixed()).stream())
+                .flatMap(correction -> TermRules.of(correction.heard(), correction.fixed(), correction.reading()).stream())
                 .distinct()
                 .toList(), TermSource.LLM_MINUTES);
     }

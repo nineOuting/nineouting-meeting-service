@@ -103,17 +103,20 @@ class SttTermsTest extends ApiTestSupport {
         call(user, patch("/api/meetings/" + meetingId + "/transcripts/1"), "{\"text\":\"LLM을 써서 정리해요\"}")
                 .andExpect(status().isOk());
 
+        // 약어는 알파벳 발음(핫워드)과 잘못 들은 말(표기 바꾸기만) 두 행 (SCRUM-475)
         terms(null).andExpect(jsonPath("$.data.version").value(1))
-                .andExpect(jsonPath("$.data.terms[0].pron").value("엘엘엠"))
-                .andExpect(jsonPath("$.data.terms[0].display").value("LLM"))
-                .andExpect(jsonPath("$.data.terms[0].hotword").value(true));
+                .andExpect(jsonPath("$.data.terms.length()").value(2))
+                .andExpect(jsonPath("$.data.terms[?(@.pron == '엘엘엠')].display", contains("LLM")))
+                .andExpect(jsonPath("$.data.terms[?(@.pron == '엘엘엠')].hotword", contains(true)))
+                .andExpect(jsonPath("$.data.terms[?(@.pron == '엘렘')].display", contains("LLM")))
+                .andExpect(jsonPath("$.data.terms[?(@.pron == '엘렘')].hotword", contains(false)));
         // 다시 고치면 이번에 고친 단어만 센다 (원문은 비웠다). 말끝을 다듬은 것은 넘긴다
         call(user, patch("/api/meetings/" + meetingId + "/transcripts/1"), "{\"text\":\"LLM을 써서 플라우드에 정리했어요\"}");
         call(user, patch("/api/meetings/" + meetingId + "/transcripts/1"), "{\"text\":\"LLM을 써서 클라우드에 정리했어요\"}");
         assertThat(hits("엘엘엠")).isEqualTo(1);
         assertThat(hits("클라우드")).isEqualTo(1);
         assertThat(jdbcTemplate.queryForObject("select count(*) from meeting_terms where scope_id = ?", Integer.class,
-                folderId)).isEqualTo(2);
+                folderId)).isEqualTo(3);
     }
 
     @Test
@@ -148,6 +151,27 @@ class SttTermsTest extends ApiTestSupport {
                 .andExpect(status().isNotFound());
         internal(post("/internal/meetings/" + meetingId + "/term-corrections"), "{\"corrections\":[{\"heard\":\"\"}]}")
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void AI_교정이_준_영어의_한글_읽는_소리는_핫워드_발음이_된다() throws Exception {
+        start();
+        // 회의 중 교정(heardAs)과 회의록 교정(term-corrections)을 합쳐 두 번째에 켠다
+        internal(put("/internal/meetings/" + meetingId + "/transcript-terms"),
+                "{\"meetingId\":%d,\"version\":1,\"final\":false,\"terms\":[{\"term\":\"Terraform\",\"heardAs\":\"테로폰\",\"reading\":\"테라폼\"}]}"
+                        .formatted(meetingId)).andExpect(status().isNoContent());
+        internal(post("/internal/meetings/" + meetingId + "/term-corrections"),
+                "{\"corrections\":[{\"heard\":\"테로폰\",\"fixed\":\"Terraform\",\"reading\":\"테라폼\"}]}")
+                .andExpect(status().isNoContent());
+
+        terms(null).andExpect(jsonPath("$.data.terms.length()").value(2))
+                .andExpect(jsonPath("$.data.terms[?(@.pron == '테라폼')].display", contains("Terraform")))
+                .andExpect(jsonPath("$.data.terms[?(@.pron == '테라폼')].hotword", contains(true)))
+                .andExpect(jsonPath("$.data.terms[?(@.pron == '테로폰')].hotword", contains(false)));
+        // reading이 100자를 넘으면 요청을 거절한다
+        internal(post("/internal/meetings/" + meetingId + "/term-corrections"),
+                "{\"corrections\":[{\"heard\":\"테로폰\",\"fixed\":\"Terraform\",\"reading\":\"%s\"}]}"
+                        .formatted("가".repeat(101))).andExpect(status().isBadRequest());
     }
 
     private void start() throws Exception {

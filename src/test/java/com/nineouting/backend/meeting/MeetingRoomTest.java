@@ -122,6 +122,8 @@ class MeetingRoomTest extends ApiTestSupport {
     void 회의_중_안건이나_결정할_사항이_바뀌면_회의방에_안건을_다시_받으라고_알린다() throws Exception {
         start();
         Room room = Room.connect(port, meetingId, roomTicket(attendee));
+        // 서버가 연결을 회의방에 등록한 뒤 보내는 첫 aiStatus를 받고 시작한다 (등록 전에 보낸 신호는 버려진다)
+        assertThat(room.nextAiStatus()).isTrue();
         String agendasPath = "/api/meetings/" + meetingId + "/agendas";
 
         Long added = ((Number) JsonPath.read(call(writer, post(agendasPath),

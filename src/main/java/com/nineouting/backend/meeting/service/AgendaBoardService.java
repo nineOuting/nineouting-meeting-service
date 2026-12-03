@@ -464,12 +464,21 @@ public class AgendaBoardService {
     }
 
     /**
-     * 회의 시작(REQ-076)·회의 중 안건이 바뀔 때(추가 REQ-090, 이름 바꾸기·삭제 REQ-173, 결정할 사항 추가)
+     * 회의 시작(REQ-076) 때 ai-service로 안건 목록을 보내게 한다.
+     * 회의방에는 알리지 않는다: 입장권은 회의가 진행 중일 때만 나와서 이때는 들어온 사람이 없다
+     */
+    @Transactional
+    public void sendAgendasToAi(Long meetingId) {
+        lockOrCreate(meetingId).markAgendasDirty();
+    }
+
+    /**
+     * 회의 중 안건이 바뀔 때(추가 REQ-090, 이름 바꾸기·삭제 REQ-173, 결정할 사항 추가)
      * ai-service로 안건 목록을 다시 보내게 하고, 회의방 화면에 안건 목록을 다시 받으라고 알린다
      */
     @Transactional
     public void agendasChanged(Long meetingId) {
-        lockOrCreate(meetingId).markAgendasDirty();
+        sendAgendasToAi(meetingId);
         events.publishEvent(RoomEvent.send(meetingId, RoomMessage.agendas()));
     }
 

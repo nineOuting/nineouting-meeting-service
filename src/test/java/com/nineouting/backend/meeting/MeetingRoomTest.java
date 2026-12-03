@@ -119,6 +119,47 @@ class MeetingRoomTest extends ApiTestSupport {
     }
 
     @Test
+    void 회의_중_안건이나_결정할_사항이_바뀌면_회의방에_안건을_다시_받으라고_알린다() throws Exception {
+        start();
+        Room room = Room.connect(port, meetingId, roomTicket(attendee));
+        String agendasPath = "/api/meetings/" + meetingId + "/agendas";
+
+        Long added = ((Number) JsonPath.read(call(writer, post(agendasPath),
+                        "{\"title\":\"안건2\",\"decisionPoints\":[\"결정2\"]}")
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString(),
+                "$.data.agendaId")).longValue();
+        assertAgendasSignal(room.next());
+
+        call(writer, put(agendasPath + "/" + added), "{\"title\":\"안건2 고침\"}").andExpect(status().isOk());
+        assertAgendasSignal(room.next());
+
+        call(writer, post(agendasPath + "/" + added + "/decision-points"), "{\"content\":\"결정3\"}")
+                .andExpect(status().isCreated());
+        assertAgendasSignal(room.next());
+
+        call(writer, delete(agendasPath + "/" + added), null).andExpect(status().isOk());
+        assertAgendasSignal(room.next());
+
+        // 실패한 요청은 알리지 않는다: 마지막 안건 삭제 뒤 바로 받는 것이 멈춤 알림이어야 한다
+        Long last = ((Number) JsonPath.read(call(attendee, get("/api/meetings/" + meetingId), null)
+                .andReturn().getResponse().getContentAsString(), "$.data.agendas[0].agendaId")).longValue();
+        call(writer, delete(agendasPath + "/" + last), null)
+                .andExpect(jsonPath("$.code").value("LAST_AGENDA_UNDELETABLE"));
+        call(writer, post("/api/meetings/" + meetingId + "/pause"), null).andExpect(status().isOk());
+        assertThat((Object) JsonPath.read(room.next(), "$.type")).isEqualTo("paused");
+
+        // 진행 중인 회의를 남기지 않는다 (뒤에서 도는 작업이 다른 시험의 연결 수 측정에 끼지 않게)
+        call(writer, post("/api/meetings/" + meetingId + "/finish"), null).andExpect(status().isOk());
+        assertThat((Object) JsonPath.read(room.next(), "$.type")).isEqualTo("finished");
+    }
+
+    private static void assertAgendasSignal(String message) {
+        assertThat((Object) JsonPath.read(message, "$.type")).isEqualTo("agendas");
+        // 신호만 보낸다. 안건 목록은 GET /api/meetings/{id}로 다시 받는다
+        assertThat(message).isEqualTo("{\"type\":\"agendas\"}");
+    }
+
+    @Test
     void ai_service가_멈추면_회의방에_AI_일시_중단을_알리고_돌아오면_다시_알린다() throws Exception {
         start();
         Room room = Room.connect(port, meetingId, roomTicket(attendee));

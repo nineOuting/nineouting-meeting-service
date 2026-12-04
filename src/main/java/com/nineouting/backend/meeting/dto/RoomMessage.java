@@ -12,6 +12,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  *   <li>liveSummary: ai-service가 보낸 회의 중 요약이 바뀜 (REQ-085). 늦게 들어오면 GET /live-summary로 지금 것을 본다</li>
  *   <li>agendaBoard: ai-service가 보낸 안건 보드가 바뀜 (REQ-085~097, 124~126). data = 보드 JSON 그대로
  *       (ai-service docs/api/agenda-*.md). 늦게 들어오면 GET /agenda-board로 지금 것을 본다</li>
+ *   <li>agendas: 회의 중 안건·결정할 사항이 바뀜 (추가, 이름 바꾸기, 삭제). 내용은 없다.
+ *       받으면 GET /api/meetings/{id}로 안건 목록을 다시 받는다</li>
  *   <li>agendaClassification: 줄별 안건 분류가 바뀜 (REQ-089). data = {version, currentAgendaId, final, lines[{seq, agendaId}]}</li>
  *   <li>lineAgenda: 회의록 작성자가 줄의 안건을 고침. data = {seq, agendaId, corrected: true}</li>
  *   <li>transcriptTerms: ai-service가 보낸 전사 속 용어 목록이 바뀜 (REQ-191). data = 받은 JSON 그대로
@@ -56,6 +58,10 @@ public record RoomMessage(String type, TranscriptLineResponse line, Integer seq,
 
     public static RoomMessage agendaBoard(Object board) {
         return new RoomMessage("agendaBoard", null, null, null, null, null, board);
+    }
+
+    public static RoomMessage agendas() {
+        return new RoomMessage("agendas", null, null, null, null, null, null);
     }
 
     public static RoomMessage agendaClassification(Object classification) {

@@ -1,7 +1,8 @@
 # CI runtime image: use the JAR already built and tested by Gradle.
 FROM eclipse-temurin:21-jre-alpine
-# Apply security fixes for the runtime XML/compression/TLS libraries (OpenSSL CVE-2026-124709, 2026-12-02).
-RUN apk upgrade --no-cache libexpat zlib openssl libssl3 libcrypto3
+# Apply security fixes for the runtime XML/compression/TLS libraries (OpenSSL CVE-2026-124709, 2026-12-02)
+# and busybox (CVE-2026-140044, 2026-12-02).
+RUN apk upgrade --no-cache libexpat zlib openssl libssl3 libcrypto3 busybox busybox-binsh ssl_client
 WORKDIR /app
 
 RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app -H app

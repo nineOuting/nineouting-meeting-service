@@ -115,8 +115,27 @@ class SttTermsTest extends ApiTestSupport {
         call(user, patch("/api/meetings/" + meetingId + "/transcripts/1"), "{\"text\":\"LLM을 써서 클라우드에 정리했어요\"}");
         assertThat(hits("엘엘엠")).isEqualTo(1);
         assertThat(hits("클라우드")).isEqualTo(1);
-        assertThat(jdbcTemplate.queryForObject("select count(*) from meeting_terms where scope_id = ?", Integer.class,
-                folderId)).isEqualTo(3);
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from meeting_terms where scope_type = 'WORKSPACE' and scope_id = ?", Integer.class,
+                workspaceId)).isEqualTo(3);
+    }
+
+    @Test
+    void 고친_단어는_같은_워크스페이스의_다른_폴더_회의도_받고_다른_워크스페이스는_받지_않는다() throws Exception {
+        start();
+        stt(1, "엘렘을 써서 정리해요", "엘렘을 써서 정리해요");
+        call(user, patch("/api/meetings/" + meetingId + "/transcripts/1"), "{\"text\":\"LLM을 써서 정리해요\"}")
+                .andExpect(status().isOk());
+
+        Long sameWorkspace = createMeeting(folder(workspaceId, "개발", user), user, user);
+        mockMvc.perform(get("/internal/meetings/" + sameWorkspace + "/terms")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.terms[?(@.pron == '엘엘엠')].display", contains("LLM")));
+        Long otherWorkspace = createMeeting(folder(newId(), "기획", user), user, user);
+        mockMvc.perform(get("/internal/meetings/" + otherWorkspace + "/terms")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.terms.length()").value(0));
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from meeting_terms where scope_type = 'FOLDER' and scope_id = ?", Integer.class,
+                folderId)).isZero();
     }
 
     @Test
@@ -189,8 +208,9 @@ class SttTermsTest extends ApiTestSupport {
     }
 
     private int hits(String pron) {
-        return jdbcTemplate.queryForObject("select hit_count from meeting_terms where scope_id = ? and pron = ?",
-                Integer.class, folderId, pron);
+        return jdbcTemplate.queryForObject(
+                "select hit_count from meeting_terms where scope_type = 'WORKSPACE' and scope_id = ? and pron = ?",
+                Integer.class, workspaceId, pron);
     }
 
     /** stt-service처럼 토큰 없이 부른다 */

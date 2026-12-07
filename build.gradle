@@ -10,7 +10,7 @@ version = '0.0.1'
 
 ext {
     commonVersion = '0.13.0'
-    jjwtVersion = '0.12.6'
+    jjwtVersion = '0.13.0'
 }
 
 java {
@@ -48,7 +48,7 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
     implementation 'net.ttddyy.observation:datasource-micrometer-spring-boot:2.3.1'
     implementation 'org.springframework.boot:spring-boot-starter-security'
-    implementation platform("software.amazon.awssdk:bom:2.55.0")
+    implementation platform("software.amazon.awssdk:bom:2.59.16")
     implementation 'software.amazon.awssdk:s3'   // 회의 사전 자료 (REQ-067, 로컬은 LocalStack)
     implementation 'software.amazon.awssdk:sns'  // 이벤트 보내기 (outbox)
     implementation 'software.amazon.awssdk:sqs'  // 이벤트 받기 (inbox)

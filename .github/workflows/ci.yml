@@ -10,7 +10,7 @@ jobs:
     if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Trivy Dockerfile 보안 설정 검사
@@ -41,7 +41,7 @@ jobs:
           PY
       - name: 보안 검사 결과 보관 - Dockerfile/config
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trivy-config-report
           path: trivy-config-report.json
@@ -52,11 +52,11 @@ jobs:
           python3 -m pip install --disable-pip-version-check --only-binary :all: coverage==7.10.6
           python3 -m coverage run --branch --source=.github/scripts .github/scripts/test_publish_dev_ecr.py
           python3 -m coverage xml -o python-coverage.xml
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Build
         run: ./gradlew build jacocoTestReport --no-daemon --console=plain
         env:
@@ -73,7 +73,7 @@ jobs:
           mkdir -p tested-application
           cp "${jars[0]}" tested-application/app.jar
           (cd tested-application && sha256sum app.jar > app.jar.sha256)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tested-meeting-${{ github.run_id }}-${{ github.sha }}
           path: tested-application/
@@ -85,17 +85,17 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: tested-meeting-${{ github.run_id }}-${{ github.sha }}
           path: tested-application
       - name: Verify tested JAR checksum
         run: (cd tested-application && sha256sum --check app.jar.sha256)
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Build local image
         id: build_local_image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile.ci
@@ -178,7 +178,7 @@ jobs:
           PY
       - name: Trivy 검사 결과 보관
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: trivy-image-report
           path: |
@@ -189,7 +189,7 @@ jobs:
       - name: Save exact built image
         if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
         run: docker save nineouting-verified:local | gzip > verified-image.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
         with:
           name: verified-image-${{ github.run_id }}-${{ github.run_attempt }}
@@ -211,15 +211,15 @@ jobs:
       TARGET_IMAGE: 443845329525.dkr.ecr.ap-northeast-2.amazonaws.com/nineouting-dev-meeting
       LOCAL_IMAGE: nineouting-verified:local
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: verified-image-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Load verified image
         run: gunzip -c verified-image.tar.gz | docker load
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: Authenticate to DEV with OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: arn:aws:iam::443845329525:role/nineouting-dev-meeting-github
           aws-region: ap-northeast-2
@@ -237,7 +237,7 @@ jobs:
         id: publish
         run: bash .github/scripts/publish-dev-ecr.sh
       - name: Save verified image reference
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dev-ecr-image-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -263,15 +263,15 @@ jobs:
       AWS_REGION: ap-northeast-2
       TARGET_IMAGE: 443845329525.dkr.ecr.ap-northeast-2.amazonaws.com/nineouting-dev-meeting
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: dev-ecr-image-${{ github.run_id }}-${{ github.run_attempt }}
           path: verified-image
       - name: Authenticate to DEV with OIDC
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: arn:aws:iam::443845329525:role/nineouting-dev-meeting-github
           aws-region: ap-northeast-2
@@ -296,7 +296,7 @@ jobs:
       group: release-main-${{ github.repository }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: 정식 릴리스
@@ -306,7 +306,7 @@ jobs:
         run: bash .github/scripts/release.sh main
       - name: 배포 도구 받기
         if: steps.release.outputs.version != ''
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: nineOuting/nineouting-infra
           ref: dev
@@ -329,7 +329,7 @@ jobs:
         run: python3 infra-tools/scripts/prod/promote-image.py plan --plan "$RUNNER_TEMP/prod-image-plan.json"
       - name: PROD 이미지 전달 권한 연결
         if: steps.release.outputs.version != ''
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ steps.prod_plan.outputs.role_arn }}
           aws-region: ap-northeast-2

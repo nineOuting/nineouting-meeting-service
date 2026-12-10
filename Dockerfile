@@ -22,7 +22,7 @@ RUN --mount=type=secret,id=gpr_actor --mount=type=secret,id=gpr_token \
 # 실행은 Alpine판 JRE: 패키지가 Ubuntu판의 절반이라 보안 검사에 걸릴 거리가 적다 (wget은 busybox로 들어 있다)
 FROM eclipse-temurin:21-jre-alpine AS run
 # Apply security fixes for the runtime XML/compression libraries.
-RUN apk upgrade --no-cache libexpat zlib
+RUN apk upgrade --no-cache libexpat zlib sqlite-libs
 WORKDIR /app
 
 RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app -H app

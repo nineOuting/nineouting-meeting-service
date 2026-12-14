@@ -45,17 +45,20 @@ public class MyTodoService {
     private final JsonMapper jsonMapper;
     private final Clock clock;
 
-    /** 최근 회의부터. 지금 들어갈 수 없는 폴더의 회의는 뺀다 */
+    /** 최근 회의부터. 지금 들어갈 수 있는 폴더의 끝난 회의에서 나에게 배정된 할 일 (QA 153) */
     // 트랜잭션을 두지 않는다. 조회마다 연결을 잡았다 바로 돌려줘서, 다른 서비스를 기다리는 동안 연결을 쥐지 않는다
     // (NOT_SUPPORTED는 첫 조회의 연결을 메서드 끝까지 쥔다. 2026-11-26 부하 시험, RemoteCallConnectionTest)
     public List<MyTodoResponse> list(Long userId) {
-        List<Meeting> meetings = meetingRepository.findAttended(userId, MeetingStatus.FINISHED,
+        Map<Long, AccessibleFolder> folders = workspaceClient.accessibleFolders(userId).stream()
+                .collect(Collectors.toMap(AccessibleFolder::folderId, Function.identity(), (a, b) -> a));
+        if (folders.isEmpty()) {
+            return List.of();
+        }
+        List<Meeting> meetings = meetingRepository.findInFolders(folders.keySet(), MeetingStatus.FINISHED,
                 PageRequest.of(0, RECENT_MEETINGS));
         if (meetings.isEmpty()) {
             return List.of();
         }
-        Map<Long, AccessibleFolder> folders = workspaceClient.accessibleFolders(userId).stream()
-                .collect(Collectors.toMap(AccessibleFolder::folderId, Function.identity(), (a, b) -> a));
         List<Long> meetingIds = meetings.stream().map(Meeting::getId).toList();
         Map<Long, String> boards = agendaStateRepository.findAllById(meetingIds).stream()
                 .filter(state -> state.getBoard() != null)

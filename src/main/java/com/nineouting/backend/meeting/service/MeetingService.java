@@ -77,12 +77,14 @@ public class MeetingService {
     private final Clock clock;
     private final PlatformTransactionManager transactionManager;
 
-    /** REQ-049(레거시), 059~063, 065~066, 068~071. 만든 사람은 참석자로 자동으로 들어간다. */
+    /**
+     * REQ-049(레거시), 059~063, 065~066, 068~071. 회의 초대는 없다: 폴더 멤버 누구나 회의에 들어오고
+     * 알림도 폴더 멤버 모두가 받는다 (QA 145, 156). 요청의 참석자는 무시한다 (예전 화면 호환)
+     */
     @Transactional
     public MeetingDetailResponse create(Long folderId, Long userId, MeetingRequest request) {
         FolderAccess folder = access.requireFolderAccess(folderId, userId);
-        Set<Long> attendees = attendeesOf(request, userId);
-        validate(folderId, request, attendees);
+        List<Long> members = validate(folderId, request);
         if (request.previousMeetingId() != null) {
             meetingRepository.findById(request.previousMeetingId())
                     .filter(previous -> previous.getFolderId().equals(folderId))
@@ -92,12 +94,11 @@ public class MeetingService {
         Meeting meeting = new Meeting(folder.workspaceId(), folderId, userId, request.previousMeetingId());
         meeting.changeInfo(request.title(), request.startAt(), request.endAt(), request.location(), request.writerUserId());
         meetingRepository.save(meeting);
-        attendees.forEach(attendee -> attendeeRepository.save(new MeetingAttendee(meeting.getId(), attendee)));
         saveAgendas(meeting, request.agendas());
 
         outboxEventWriter.append(MeetingCreated.TOPIC, meeting.getId().toString(), MeetingCreated.TYPE,
                 new MeetingCreated(meeting.getId(), meeting.getWorkspaceId(), folderId, meeting.getTitle(),
-                        meeting.getStartAt(), userId, List.copyOf(attendees)));
+                        meeting.getStartAt(), userId, members));
         return detail(meeting);
     }
 
@@ -147,20 +148,11 @@ public class MeetingService {
                 result.hasNext());
     }
 
-    /** REQ-064. 참석자 모두, 시작 전에만. 새로 추가된 사람·빠진 사람을 이벤트에 담는다. */
+    /** REQ-064. 폴더 멤버 누구나, 시작 전에만. 변경 알림은 폴더 멤버 모두에게 (QA 153, 156) */
     @Transactional
     public MeetingDetailResponse update(Long meetingId, Long userId, MeetingRequest request) {
         Meeting meeting = access.requireEditable(meetingId, userId);
-        Set<Long> attendees = attendeesOf(request, meeting.getOwnerUserId());
-        validate(meeting.getFolderId(), request, attendees);
-
-        Set<Long> before = attendeeIds(meetingId);
-        Set<Long> added = difference(attendees, before);
-        Set<Long> removed = difference(before, attendees);
-        if (!removed.isEmpty()) {
-            attendeeRepository.deleteByMeetingIdAndUserIdIn(meetingId, removed);
-        }
-        added.forEach(attendee -> attendeeRepository.save(new MeetingAttendee(meetingId, attendee)));
+        List<Long> members = validate(meeting.getFolderId(), request);
 
         Set<Long> keptPendingIds = request.agendas().stream()
                 .map(AgendaRequest::pendingAgendaId)
@@ -178,23 +170,22 @@ public class MeetingService {
 
         outboxEventWriter.append(MeetingUpdated.TOPIC, meetingId.toString(), MeetingUpdated.TYPE,
                 new MeetingUpdated(meetingId, meeting.getWorkspaceId(), meeting.getFolderId(), meeting.getTitle(),
-                        meeting.getStartAt(), meeting.getOwnerUserId(), List.copyOf(attendees), List.copyOf(added),
-                        List.copyOf(removed)));
+                        meeting.getStartAt(), userId, members, List.of(), List.of()));
         return detail(meeting);
     }
 
-    /** REQ-123 회의록 양식 고르기. 참석자 모두, 시작 전에만 (REQ-130) */
+    /** REQ-123 회의록 양식 고르기. 회의록 작성자만, 시작 전에만 (REQ-130, QA 153) */
     @Transactional
     public MeetingDetailResponse chooseTemplate(Long meetingId, Long userId, Long templateId, String templateName) {
-        Meeting meeting = access.requireEditable(meetingId, userId);
+        Meeting meeting = access.requireWriterEditable(meetingId, userId);
         meeting.chooseTemplate(templateId, templateName);
         return detail(meeting);
     }
 
     /**
-     * REQ-073 회의 삭제 (대기 화면). 참석자 모두, 시작 전에만. 불러온 남은 안건은 다시 대기로 돌린다.
+     * REQ-073 회의 삭제 (대기 화면). 폴더 멤버 누구나, 시작 전에만 (QA 153). 불러온 남은 안건은 다시 대기로 돌린다.
      * 2026-11-17 기획: 삭제한 회의는 삭제 목록(REQ-143)으로 가서 지운 사람과 만든 사람이 3개월 동안 복구할 수 있고,
-     * 참석자에게는 회의 취소 알림이 간다.
+     * 폴더 멤버 모두에게 회의 취소 알림이 간다 (QA 156).
      */
     @Transactional
     public void cancel(Long meetingId, Long userId) {
@@ -205,7 +196,7 @@ public class MeetingService {
 
         outboxEventWriter.append(MeetingCancelled.TOPIC, meetingId.toString(), MeetingCancelled.TYPE,
                 new MeetingCancelled(meetingId, meeting.getWorkspaceId(), meeting.getFolderId(), meeting.getTitle(),
-                        meeting.getStartAt(), meeting.getOwnerUserId(), List.copyOf(attendeeIds(meetingId))));
+                        meeting.getStartAt(), userId, workspaceClient.folderMembers(meeting.getFolderId()).stream().sorted().toList()));
         outboxEventWriter.append(MeetingTrashEvents.TOPIC, meetingId.toString(), MeetingTrashed.TYPE,
                 new MeetingTrashed(meetingId, meeting.getWorkspaceId(), meeting.getFolderId()));
     }
@@ -275,25 +266,20 @@ public class MeetingService {
                 meeting.getTemplateId(), meeting.getTemplateName());
     }
 
-    /** 요청한 참석자 + 만든 사람 (요청 순서 유지) */
-    private static Set<Long> attendeesOf(MeetingRequest request, Long ownerUserId) {
-        Set<Long> attendees = new LinkedHashSet<>();
-        attendees.add(ownerUserId);
-        attendees.addAll(request.attendeeUserIds());
-        return attendees;
-    }
-
-    /** REQ-060 시간, REQ-061 참석자는 폴더에 들어갈 수 있는 사람만, 회의록 작성자는 참석자 중에서 */
-    private void validate(Long folderId, MeetingRequest request, Set<Long> attendees) {
+    /**
+     * REQ-060 시간, 회의록 작성자는 폴더 멤버 중에서 (QA 145).
+     *
+     * @return 폴더 멤버 (회의 알림을 받을 사람, QA 156)
+     */
+    private List<Long> validate(Long folderId, MeetingRequest request) {
         if (!request.endAt().isAfter(request.startAt())) {
             throw new BusinessException(MeetingErrorCode.MEETING_TIME_INVALID);
         }
-        if (!attendees.contains(request.writerUserId())) {
-            throw new BusinessException(MeetingErrorCode.WRITER_NOT_ATTENDEE);
+        List<Long> members = workspaceClient.folderMembers(folderId).stream().sorted().toList();
+        if (!members.contains(request.writerUserId())) {
+            throw new BusinessException(MeetingErrorCode.WRITER_NOT_FOLDER_MEMBER);
         }
-        if (!workspaceClient.folderMembers(folderId).containsAll(attendees)) {
-            throw new BusinessException(MeetingErrorCode.ATTENDEE_NOT_FOLDER_MEMBER);
-        }
+        return members;
     }
 
     /** 안건은 요청 순서대로 저장한다. 남은 안건을 불러오면 진행 중으로 바꾼다 (REQ-052, 068). */
@@ -321,11 +307,5 @@ public class MeetingService {
         return attendeeRepository.findByMeetingIdOrderById(meetingId).stream()
                 .map(MeetingAttendee::getUserId)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
-    }
-
-    private static Set<Long> difference(Set<Long> left, Set<Long> right) {
-        Set<Long> result = new LinkedHashSet<>(left);
-        result.removeAll(right);
-        return result;
     }
 }

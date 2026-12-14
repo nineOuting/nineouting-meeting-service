@@ -30,7 +30,7 @@ class MeetingTrashTest extends ApiTestSupport {
         Long folderId = folder(workspaceId, "폴더", owner, attendee);
         Long meetingId = createMeeting(folderId, owner, owner, attendee);
 
-        call(attendee, delete("/api/meetings/" + meetingId), null).andExpect(status().isForbidden());
+        call(newId(), delete("/api/meetings/" + meetingId), null).andExpect(status().isForbidden());
         call(owner, delete("/api/meetings/" + meetingId), null).andExpect(status().isOk());
         assertThat(outboxContains("MeetingTrashed", "\"meetingId\":" + meetingId)).isTrue();
 
@@ -68,8 +68,10 @@ class MeetingTrashTest extends ApiTestSupport {
         Long member = newId();
         Long folderId = ownedFolder(workspaceId, "폴더", folderOwner, creator, member);
         Long meetingId = createMeeting(folderId, creator, creator, member);
+        call(creator, post("/api/meetings/" + meetingId + "/start"), null).andExpect(status().isOk());
+        call(creator, post("/api/meetings/" + meetingId + "/finish"), null).andExpect(status().isOk());
 
-        // REQ-160 [회의록 삭제]는 폴더 소유자. 폴더 소유자도 회의를 만든 사람도 아니면 못 지운다
+        // REQ-160 [회의록 삭제]는 폴더 소유자. 끝난 회의는 폴더 소유자도 회의를 만든 사람도 아니면 못 지운다
         call(member, delete("/api/meetings/" + meetingId), null).andExpect(status().isForbidden());
         call(folderOwner, delete("/api/meetings/" + meetingId), null).andExpect(status().isOk());
         call(folderOwner, post("/api/meetings/" + meetingId + "/restore"), null).andExpect(status().isOk());
@@ -160,5 +162,18 @@ class MeetingTrashTest extends ApiTestSupport {
         call(writer, delete("/api/meetings/" + meetingId + "/agendas/" + secondAgenda), null)
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("LAST_AGENDA_UNDELETABLE"));
+    }
+
+    @Test
+    void 시작_전_회의는_폴더_멤버_누구나_지운다() throws Exception {
+        Long workspaceId = newId();
+        Long creator = newId();
+        Long member = newId();
+        Long folderId = folder(workspaceId, "폴더", creator, member);
+        Long meetingId = createMeeting(folderId, creator, creator);
+
+        // QA 153 예정, 진행 안 됨 회의는 폴더 멤버 누구나 삭제한다
+        call(newId(), delete("/api/meetings/" + meetingId), null).andExpect(status().isForbidden());
+        call(member, delete("/api/meetings/" + meetingId), null).andExpect(status().isOk());
     }
 }

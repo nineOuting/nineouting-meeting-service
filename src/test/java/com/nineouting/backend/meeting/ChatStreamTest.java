@@ -170,7 +170,7 @@ class ChatStreamTest extends ApiTestSupport {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("MEETING_NOT_IN_PROGRESS"));
         call(owner, post("/api/meetings/" + meetingId + "/start"), null).andExpect(status().isOk());
-        call(viewer, post(path), "{\"query\":\"질문\"}").andExpect(status().isForbidden());
+        call(newId(), post(path), "{\"query\":\"질문\"}").andExpect(status().isForbidden());
         call(owner, post(path), "{\"query\":\"   \"}").andExpect(status().isBadRequest());
         assertThat(FakeAiService.receivedRag("POST /internal/rag/chat/stream").stream()
                 .map(jsonMapper::readTree)

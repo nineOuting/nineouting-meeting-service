@@ -51,10 +51,12 @@ class MeetingRoomTest extends ApiTestSupport {
     }
 
     @Test
-    void 참석자는_입장권으로_회의방에_들어와_전사_텍스트와_수정본을_실시간으로_받는다() throws Exception {
+    void 폴더_멤버는_입장권으로_회의방에_들어와_전사_텍스트와_수정본을_실시간으로_받는다() throws Exception {
         call(attendee, post(roomTicketPath()), null).andExpect(jsonPath("$.code").value("MEETING_NOT_IN_PROGRESS"));
         start();
-        call(folderMember, post(roomTicketPath()), null).andExpect(jsonPath("$.code").value("NOT_MEETING_ATTENDEE"));
+        // QA 153 회의 초대 없이 폴더 멤버 누구나 들어온다. 폴더 밖 사람은 못 들어온다
+        call(folderMember, post(roomTicketPath()), null).andExpect(status().isOk());
+        call(newId(), post(roomTicketPath()), null).andExpect(jsonPath("$.code").value("FOLDER_ACCESS_DENIED"));
 
         Room room = Room.connect(port, meetingId, roomTicket(attendee));
         postTranscripts("""
@@ -198,7 +200,7 @@ class MeetingRoomTest extends ApiTestSupport {
                 .andExpect(jsonPath("$.data.summary[0].text").value("새 요약"))
                 .andExpect(jsonPath("$.data.summary[0].topic").value("배포"))
                 .andExpect(jsonPath("$.data.final").value(false));
-        call(folderMember, get(liveSummaryPath()), null).andExpect(jsonPath("$.code").value("NOT_MEETING_ATTENDEE"));
+        call(newId(), get(liveSummaryPath()), null).andExpect(jsonPath("$.code").value("FOLDER_ACCESS_DENIED"));
 
         // 마지막 요약은 회의가 끝난 뒤에도 받는다
         call(writer, post("/api/meetings/" + meetingId + "/finish"), null).andExpect(status().isOk());

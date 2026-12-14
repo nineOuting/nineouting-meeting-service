@@ -39,8 +39,8 @@ class MaterialTest extends ApiTestSupport {
         String path = "/api/meetings/" + meetingId + "/materials";
         byte[] content = "회의 자료 내용".getBytes(StandardCharsets.UTF_8);
 
-        // 참석자가 아니면 올릴 수 없다
-        call(viewer, post(path), uploadJson("안건 정리.txt", content.length)).andExpect(status().isForbidden());
+        // 폴더 멤버가 아니면 올릴 수 없다 (QA 153 회의 초대 없음)
+        call(newId(), post(path), uploadJson("안건 정리.txt", content.length)).andExpect(status().isForbidden());
         var prepared = call(attendee, post(path), uploadJson("안건 정리.txt", content.length))
                 .andExpect(status().isCreated());
         Long materialId = id(prepared, "$.data.materialId");

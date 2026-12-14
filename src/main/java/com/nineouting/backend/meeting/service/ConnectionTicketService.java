@@ -1,5 +1,6 @@
 package com.nineouting.backend.meeting.service;
 
+import com.nineouting.backend.common.client.WorkspaceClient;
 import com.nineouting.backend.common.web.error.BusinessException;
 import com.nineouting.backend.meeting.domain.ConnectionTicket;
 import com.nineouting.backend.meeting.domain.Meeting;
@@ -9,7 +10,6 @@ import com.nineouting.backend.meeting.dto.SttTicketOwnerResponse;
 import com.nineouting.backend.meeting.dto.TicketResponse;
 import com.nineouting.backend.meeting.error.MeetingErrorCode;
 import com.nineouting.backend.meeting.repository.ConnectionTicketRepository;
-import com.nineouting.backend.meeting.repository.MeetingAttendeeRepository;
 import com.nineouting.backend.meeting.repository.MeetingRepository;
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -38,7 +38,7 @@ public class ConnectionTicketService {
 
     private final ConnectionTicketRepository ticketRepository;
     private final MeetingRepository meetingRepository;
-    private final MeetingAttendeeRepository attendeeRepository;
+    private final WorkspaceClient workspaceClient;
     private final MeetingAccess access;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
@@ -78,8 +78,9 @@ public class ConnectionTicketService {
         if (!ticket.getMeetingId().equals(meetingId)) {
             throw invalid();
         }
-        requireInProgress(meetingId);
-        if (!attendeeRepository.existsByMeetingIdAndUserId(meetingId, ticket.getUserId())) {
+        Meeting meeting = requireInProgress(meetingId);
+        // 폴더 멤버 누구나 회의에 들어온다 (QA 153). 입장권을 받은 뒤 폴더에서 빠졌으면 막는다
+        if (!workspaceClient.access(meeting.getFolderId(), ticket.getUserId()).allowed()) {
             throw invalid();
         }
         return ticket.getUserId();

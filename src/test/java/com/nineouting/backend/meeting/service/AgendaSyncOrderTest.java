@@ -1,6 +1,7 @@
 package com.nineouting.backend.meeting.service;
 
 import com.nineouting.backend.common.client.UserClient;
+import com.nineouting.backend.common.client.WorkspaceClient;
 import com.nineouting.backend.meeting.client.AiServiceClient;
 import com.nineouting.backend.meeting.domain.AgendaEdit;
 import com.nineouting.backend.meeting.domain.AgendaEditKind;
@@ -8,7 +9,6 @@ import com.nineouting.backend.meeting.domain.AgendaState;
 import com.nineouting.backend.meeting.repository.AgendaEditRepository;
 import com.nineouting.backend.meeting.repository.AgendaRepository;
 import com.nineouting.backend.meeting.repository.AgendaStateRepository;
-import com.nineouting.backend.meeting.repository.MeetingAttendeeRepository;
 import com.nineouting.backend.meeting.repository.MeetingRepository;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -37,7 +37,7 @@ class AgendaSyncOrderTest {
     private final AgendaEditRepository edits = mock(AgendaEditRepository.class);
     private final AiServiceClient aiServiceClient = mock(AiServiceClient.class);
     private final AgendaSync sync = new AgendaSync(states, edits, mock(AgendaRepository.class),
-            mock(MeetingRepository.class), mock(MeetingAttendeeRepository.class), mock(UserClient.class),
+            mock(MeetingRepository.class), mock(WorkspaceClient.class), mock(UserClient.class),
             aiServiceClient, jsonMapper, Clock.systemUTC());
     /** 보낸 요청: "주소 rev,rev" */
     private final List<String> sent = new ArrayList<>();

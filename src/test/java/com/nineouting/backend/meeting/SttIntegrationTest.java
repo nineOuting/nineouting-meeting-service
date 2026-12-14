@@ -96,8 +96,8 @@ class SttIntegrationTest extends ApiTestSupport {
                 .andExpect(jsonPath("$.data[1].text").value("배포는 목요일로 하죠"))
                 .andExpect(jsonPath("$.data[1].rev").value(2))
                 .andExpect(jsonPath("$.data[1].final").value(true));
-        call(folderMember, get(transcripts().replace("/internal", "/api")), null)
-                .andExpect(jsonPath("$.code").value("NOT_MEETING_ATTENDEE"));
+        call(newId(), get(transcripts().replace("/internal", "/api")), null)
+                .andExpect(jsonPath("$.code").value("FOLDER_ACCESS_DENIED"));
 
         internal(transcripts(), segments(segment(0, 1, "사용자 줄 번호", 0, null, true)))
                 .andExpect(status().isBadRequest());

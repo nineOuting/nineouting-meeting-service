@@ -36,7 +36,7 @@ class MeetingFlowTest extends ApiTestSupport {
     }
 
     @Test
-    void 회의를_만들면_만든_사람도_참석자가_되고_참석자에게_알림_이벤트가_간다() throws Exception {
+    void 회의를_만들면_폴더_멤버_모두에게_생성_알림_이벤트가_간다() throws Exception {
         String body = meetingJson("주간 회의", "2026-10-20T14:00:00", "2026-10-20T15:00:00", member, List.of(member),
                 "{\"title\":\"배포 일정\",\"decisionPoints\":[\"배포 날짜 확정\"]}",
                 "{\"title\":\"예산\",\"decisionPoints\":[\"예산 승인\",\"  담당자 지정 \"]}");
@@ -47,7 +47,8 @@ class MeetingFlowTest extends ApiTestSupport {
                 .andExpect(jsonPath("$.data.startAt").value("2026-10-20T14:00:00"))
                 .andExpect(jsonPath("$.data.owner.name").value("user" + owner))
                 .andExpect(jsonPath("$.data.writer.userId").value(member))
-                .andExpect(jsonPath("$.data.attendees[*].userId", contains(owner.intValue(), member.intValue())))
+                // QA 145: 회의 초대가 없어져 요청의 참석자는 저장하지 않는다
+                .andExpect(jsonPath("$.data.attendees.length()").value(0))
                 .andExpect(jsonPath("$.data.agendas[*].title", contains("배포 일정", "예산"))), "$.data.meetingId");
 
         call(member, get("/api/meetings/" + meetingId), null)
@@ -111,16 +112,17 @@ class MeetingFlowTest extends ApiTestSupport {
     }
 
     @Test
-    void 시간_참석자_회의록_작성자를_확인한다() throws Exception {
+    void 시간과_회의록_작성자를_확인한다() throws Exception {
         String agenda = "{\"title\":\"안건\",\"decisionPoints\":[\"결정\"]}";
         String url = "/api/folders/" + folderId + "/meetings";
 
         call(owner, post(url), meetingJson("회의", "2026-10-20T15:00:00", "2026-10-20T14:00:00", owner, List.of(), agenda))
                 .andExpect(jsonPath("$.code").value("MEETING_TIME_INVALID"));
-        call(owner, post(url), meetingJson("회의", "2026-10-20T14:00:00", "2026-10-20T15:00:00", owner, List.of(outsider), agenda))
-                .andExpect(jsonPath("$.code").value("ATTENDEE_NOT_FOLDER_MEMBER"));
+        // QA 145: 회의록 작성자는 폴더 멤버 중에서 고른다
+        call(owner, post(url), meetingJson("회의", "2026-10-20T14:00:00", "2026-10-20T15:00:00", outsider, List.of(), agenda))
+                .andExpect(jsonPath("$.code").value("WRITER_NOT_FOLDER_MEMBER"));
         call(owner, post(url), meetingJson("회의", "2026-10-20T14:00:00", "2026-10-20T15:00:00", member, List.of(), agenda))
-                .andExpect(jsonPath("$.code").value("WRITER_NOT_ATTENDEE"));
+                .andExpect(status().isCreated());
         call(outsider, post(url), meetingJson("회의", "2026-10-20T14:00:00", "2026-10-20T15:00:00", outsider, List.of(), agenda))
                 .andExpect(status().isForbidden());
         call(owner, post("/api/folders/" + newId() + "/meetings"),
@@ -129,23 +131,24 @@ class MeetingFlowTest extends ApiTestSupport {
     }
 
     @Test
-    void 참석자는_시작_전에_수정할_수_있고_추가된_사람과_빠진_사람을_알린다() throws Exception {
+    void 폴더_멤버는_시작_전에_수정할_수_있고_폴더_멤버_모두에게_알린다() throws Exception {
         Long third = newId();
         Long folder = folder(workspaceId, "개발", owner, member, third);
         Long meetingId = createMeeting(folder, owner, owner, member);
-        String changed = meetingJson("바뀐 회의", "2026-10-21T10:00:00", "2026-10-21T11:00:00", third, List.of(third),
+        String changed = meetingJson("바뀐 회의", "2026-10-21T10:00:00", "2026-10-21T11:00:00", third, List.of(),
                 "{\"title\":\"새 안건\",\"decisionPoints\":[\"새 결정\"]}");
 
+        call(outsider, put("/api/meetings/" + meetingId), changed)
+                .andExpect(jsonPath("$.code").value("FOLDER_ACCESS_DENIED"));
+        // QA 153: 초대받지 않은 폴더 멤버도 고친다
         call(third, put("/api/meetings/" + meetingId), changed)
-                .andExpect(jsonPath("$.code").value("NOT_MEETING_ATTENDEE"));
-        call(member, put("/api/meetings/" + meetingId), changed)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.title").value("바뀐 회의"))
-                .andExpect(jsonPath("$.data.attendees[*].userId", containsInAnyOrder(owner.intValue(), third.intValue())))
+                .andExpect(jsonPath("$.data.writer.userId").value(third))
                 .andExpect(jsonPath("$.data.agendas.length()").value(1))
                 .andExpect(jsonPath("$.data.agendas[0].title").value("새 안건"));
-        assertThat(outboxContains(MeetingUpdated.TYPE,
-                "\"addedUserIds\":[%d],\"removedUserIds\":[%d]".formatted(third, member))).isTrue();
+        assertThat(outboxContains(MeetingUpdated.TYPE, "\"ownerUserId\":%d,\"attendeeUserIds\":[%d,%d,%d],\"addedUserIds\":[],\"removedUserIds\":[]"
+                .formatted(third, owner, member, third))).isTrue();
 
         call(third, post("/api/meetings/" + meetingId + "/start"), null).andExpect(status().isOk());
         call(owner, put("/api/meetings/" + meetingId), changed)
@@ -154,7 +157,7 @@ class MeetingFlowTest extends ApiTestSupport {
     }
 
     @Test
-    void 대기_화면에서_삭제한_회의는_삭제_목록으로_가고_참석자에게_취소를_알린다() throws Exception {
+    void 대기_화면에서_삭제한_회의는_삭제_목록으로_가고_폴더_멤버에게_취소를_알린다() throws Exception {
         Long meetingId = createMeeting(folderId, owner, owner, member);
 
         call(outsider, post("/api/meetings/" + meetingId + "/cancel"), null)
@@ -167,6 +170,8 @@ class MeetingFlowTest extends ApiTestSupport {
         call(member, get("/api/meetings/calendar").param("from", "2026-10-01").param("to", "2026-10-31"), null)
                 .andExpect(jsonPath("$.data.length()").value(0));
         assertThat(outboxContains(MeetingCancelled.TYPE, "\"meetingId\":" + meetingId)).isTrue();
+        assertThat(outboxContains(MeetingCancelled.TYPE, "\"ownerUserId\":%d,\"attendeeUserIds\":[%d,%d]"
+                .formatted(member, owner, member))).isTrue();
         call(owner, post("/api/meetings/" + meetingId + "/cancel"), null).andExpect(status().isNotFound());
 
         // 지운 사람이 삭제 목록에서 되살리면 예정된 회의로 돌아온다
@@ -187,7 +192,7 @@ class MeetingFlowTest extends ApiTestSupport {
                 .andExpect(jsonPath("$.data.items[*].title", contains("2026-10-25", "2026-10-15")))
                 .andExpect(jsonPath("$.data.items[0].writer.userId").value(owner))
                 .andExpect(jsonPath("$.data.items[0].writer.name").value("user" + owner))
-                .andExpect(jsonPath("$.data.items[0].attendees[*].userId", contains(owner.intValue())))
+                .andExpect(jsonPath("$.data.items[0].attendees.length()").value(0))
                 .andExpect(jsonPath("$.data.totalCount").value(3))
                 .andExpect(jsonPath("$.data.hasNext").value(true));
         call(member, get("/api/folders/" + folderId + "/meetings").param("size", "2").param("page", "1"), null)

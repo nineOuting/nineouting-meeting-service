@@ -1,6 +1,7 @@
 package com.nineouting.backend.meeting.service;
 
 import com.nineouting.backend.common.client.UserClient;
+import com.nineouting.backend.common.client.WorkspaceClient;
 import com.nineouting.backend.common.client.UserSummary;
 import com.nineouting.backend.meeting.client.AiRejectedException;
 import com.nineouting.backend.meeting.client.AiServiceClient;
@@ -10,11 +11,9 @@ import com.nineouting.backend.meeting.domain.AgendaEdit;
 import com.nineouting.backend.meeting.domain.AgendaEditKind;
 import com.nineouting.backend.meeting.domain.AgendaState;
 import com.nineouting.backend.meeting.domain.Meeting;
-import com.nineouting.backend.meeting.domain.MeetingAttendee;
 import com.nineouting.backend.meeting.repository.AgendaEditRepository;
 import com.nineouting.backend.meeting.repository.AgendaRepository;
 import com.nineouting.backend.meeting.repository.AgendaStateRepository;
-import com.nineouting.backend.meeting.repository.MeetingAttendeeRepository;
 import com.nineouting.backend.meeting.repository.MeetingRepository;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -51,7 +50,7 @@ public class AgendaSync {
     private final AgendaEditRepository editRepository;
     private final AgendaRepository agendaRepository;
     private final MeetingRepository meetingRepository;
-    private final MeetingAttendeeRepository attendeeRepository;
+    private final WorkspaceClient workspaceClient;
     private final UserClient userClient;
     private final AiServiceClient aiServiceClient;
     private final JsonMapper jsonMapper;
@@ -154,10 +153,12 @@ public class AgendaSync {
         return node;
     }
 
-    /** 할 일 담당자 이름 맞추기에 쓴다. 워크스페이스에서 보이는 이름으로 (REQ-114) */
+    /**
+     * 할 일 담당자 이름 맞추기에 쓴다. 워크스페이스에서 보이는 이름으로 (REQ-114).
+     * 회의 초대가 없어져 폴더 멤버 모두가 명단이다 (QA 153)
+     */
     private ArrayNode attendees(Meeting meeting) {
-        List<Long> ids = attendeeRepository.findByMeetingIdOrderById(meeting.getId()).stream()
-                .map(MeetingAttendee::getUserId).toList();
+        List<Long> ids = workspaceClient.folderMembers(meeting.getFolderId()).stream().sorted().toList();
         Map<Long, UserSummary> users = ids.isEmpty() ? Map.of() : userClient.findUsers(ids, meeting.getWorkspaceId());
         ArrayNode attendees = jsonMapper.createArrayNode();
         for (Long id : ids) {

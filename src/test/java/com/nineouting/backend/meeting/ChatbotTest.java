@@ -198,12 +198,12 @@ class ChatbotTest extends ApiTestSupport {
         FakeAiService.minutesDocs(folderId, "[301, 302]");
         String path = "/api/meetings/" + meetingId + "/chat";
 
-        // 진행 중인 회의에서만, 참석자만 쓴다
+        // 진행 중인 회의에서만, 폴더 멤버만 쓴다 (QA 153 회의 초대 없음)
         call(owner, post(path), query("예산 얼마야?"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("MEETING_NOT_IN_PROGRESS"));
         call(owner, post("/api/meetings/" + meetingId + "/start"), null).andExpect(status().isOk());
-        call(viewer, post(path), query("예산 얼마야?")).andExpect(status().isForbidden());
+        call(newId(), post(path), query("예산 얼마야?")).andExpect(status().isForbidden());
 
         // 실시간 요약을 받아 두면 질문할 때 summary[] 그대로 넘긴다 (챗봇 명세 v0.5)
         mockMvc.perform(put("/internal/meetings/" + meetingId + "/live-summary").contentType(MediaType.APPLICATION_JSON)
@@ -263,7 +263,8 @@ class ChatbotTest extends ApiTestSupport {
                 .andExpect(jsonPath("$.data[0].text").value("시안 언제까지 다시 보기로 했지?"))
                 .andExpect(jsonPath("$.data[3].status").value("no_result"));
         call(attendee, get(path), null).andExpect(jsonPath("$.data.length()").value(0));
-        call(viewer, get(path), null).andExpect(status().isForbidden());
+        call(viewer, get(path), null).andExpect(jsonPath("$.data.length()").value(0));
+        call(newId(), get(path), null).andExpect(status().isForbidden());
     }
 
     @Test

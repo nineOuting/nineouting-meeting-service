@@ -76,20 +76,17 @@ class MeetingFlowTest extends ApiTestSupport {
     }
 
     @Test
-    void 안건_없이_만들고_시작할_때_안건이_있어야_한다() throws Exception {
-        // 디자인 Version02: 만들 때는 기본 정보만 넣고 안건은 대기 화면에서 정한다
+    void 안건_없이_만들고_시작하고_마무리한다() throws Exception {
+        // 디자인 Version02: 만들 때는 기본 정보만 넣고 안건은 대기 화면에서 정한다. QA 146 안건이 없어도 시작, 마무리한다
         Long meetingId = id(call(owner, post("/api/folders/" + folderId + "/meetings"),
                 meetingJson("회의", "2026-10-20T14:00:00", "2026-10-20T15:00:00", owner, List.of()))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.agendas.length()").value(0)), "$.data.meetingId");
-        call(owner, post("/api/meetings/" + meetingId + "/start"), null)
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("MEETING_NO_AGENDA"));
-
-        call(owner, put("/api/meetings/" + meetingId), meetingJson("회의", "2026-10-20T14:00:00",
-                "2026-10-20T15:00:00", owner, List.of(), "{\"title\":\"안건\",\"decisionPoints\":[\"결정\"]}"))
-                .andExpect(status().isOk());
         call(owner, post("/api/meetings/" + meetingId + "/start"), null).andExpect(status().isOk());
+        call(owner, post("/api/meetings/" + meetingId + "/finish"), null).andExpect(status().isOk());
+        call(owner, get("/api/meetings/" + meetingId), null)
+                .andExpect(jsonPath("$.data.status").value("FINISHED"))
+                .andExpect(jsonPath("$.data.agendas.length()").value(0));
     }
 
     @Test

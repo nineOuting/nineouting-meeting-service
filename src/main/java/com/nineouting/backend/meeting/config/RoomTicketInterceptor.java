@@ -21,8 +21,6 @@ import org.springframework.web.util.UriComponentsBuilder;
 @RequiredArgsConstructor
 public class RoomTicketInterceptor implements HandshakeInterceptor {
 
-    private static final String USER_ID = "userId";
-
     private final ConnectionTicketService ticketService;
 
     @Override
@@ -36,7 +34,7 @@ public class RoomTicketInterceptor implements HandshakeInterceptor {
                 response.setStatusCode(HttpStatus.UNAUTHORIZED);
                 return false;
             }
-            attributes.put(USER_ID, ticketService.consumeRoom(ticket, meetingId));
+            attributes.put(MeetingRoomHub.USER_ID, ticketService.consumeRoom(ticket, meetingId));
             attributes.put(MeetingRoomHub.MEETING_ID, meetingId);
             return true;
         } catch (NumberFormatException e) {

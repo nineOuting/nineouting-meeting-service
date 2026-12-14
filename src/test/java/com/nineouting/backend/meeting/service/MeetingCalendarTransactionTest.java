@@ -26,7 +26,7 @@ class MeetingCalendarTransactionTest {
     private final MeetingRepository meetings = mock(MeetingRepository.class);
     private final WorkspaceClient workspace = mock(WorkspaceClient.class);
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
-    private final MeetingService service = new MeetingService(meetings, mock(MeetingAttendeeRepository.class),
+    private final MeetingService service = new MeetingService(meetings, mock(MeetingAttendeeRepository.class), mock(RoomPresence.class),
             mock(AgendaRepository.class), mock(PendingAgendaRepository.class), mock(MeetingAccess.class),
             workspace, mock(UserClient.class), mock(OutboxEventWriter.class), Clock.systemUTC(), transactions);
 

@@ -70,6 +70,8 @@ public class MeetingProgressService {
         }
         LocalDateTime now = LocalDateTime.now(clock);
         meeting.start(now);
+        // QA 152 참여자는 회의방에 실제로 들어온 사람만 남긴다 (예전에 초대로 넣은 사람은 지운다)
+        attendeeRepository.deleteByMeetingIdIn(List.of(meetingId));
         // 회의 알림·전사 줄을 ai-service로 밀어 주기 시작한다 (AiFeedJob). 안건 목록을 먼저 보낸다 (안건 보드)
         aiFeedRepository.save(new AiFeed(meetingId, now));
         agendaBoardService.sendAgendasToAi(meetingId);

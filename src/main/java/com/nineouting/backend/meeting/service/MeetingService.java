@@ -37,10 +37,12 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -68,6 +70,7 @@ public class MeetingService {
 
     private final MeetingRepository meetingRepository;
     private final MeetingAttendeeRepository attendeeRepository;
+    private final RoomPresence presence;
     private final AgendaRepository agendaRepository;
     private final PendingAgendaRepository pendingAgendaRepository;
     private final MeetingAccess access;
@@ -131,7 +134,11 @@ public class MeetingService {
         // Meeting의 목록 필드는 일반 값이며 지연 로딩 연관관계를 사용하지 않는다.
         Page<Meeting> result = data.result();
         List<Meeting> meetings = result.getContent();
-        Map<Long, List<Long>> attendees = data.attendees();
+        Map<Long, List<Long>> attendees = new HashMap<>(data.attendees());
+        // QA 152 진행 중인 회의는 지금 회의방에 들어와 있는 사람
+        meetings.stream().filter(meeting -> meeting.is(MeetingStatus.IN_PROGRESS))
+                .forEach(meeting -> presence.present(meeting.getId())
+                        .ifPresent(present -> attendees.put(meeting.getId(), present)));
         Set<Long> userIds = new HashSet<>();
         meetings.forEach(meeting -> userIds.add(meeting.getWriterUserId()));
         attendees.values().forEach(userIds::addAll);
@@ -248,7 +255,7 @@ public class MeetingService {
     }
 
     MeetingDetailResponse detail(Meeting meeting) {
-        Set<Long> attendees = attendeeIds(meeting.getId());
+        Set<Long> attendees = attendeeIds(meeting);
         Set<Long> userIds = new LinkedHashSet<>(attendees);
         userIds.add(meeting.getOwnerUserId());
         userIds.add(meeting.getWriterUserId());
@@ -303,8 +310,15 @@ public class MeetingService {
         }
     }
 
-    private Set<Long> attendeeIds(Long meetingId) {
-        return attendeeRepository.findByMeetingIdOrderById(meetingId).stream()
+    /** QA 152 진행 중이면 지금 회의방에 들어와 있는 사람, 아니면 회의방에 들어왔던 사람 */
+    private Set<Long> attendeeIds(Meeting meeting) {
+        if (meeting.is(MeetingStatus.IN_PROGRESS)) {
+            Optional<List<Long>> present = presence.present(meeting.getId());
+            if (present.isPresent()) {
+                return new LinkedHashSet<>(present.get());
+            }
+        }
+        return attendeeRepository.findByMeetingIdOrderById(meeting.getId()).stream()
                 .map(MeetingAttendee::getUserId)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
     }

@@ -44,7 +44,7 @@ class MeetingListTransactionTest {
             assertTrue(active.getAndSet(false));
             return null;
         }).when(transactions).commit(any());
-        var service = new MeetingService(meetings, attendees, mock(AgendaRepository.class),
+        var service = new MeetingService(meetings, attendees, mock(RoomPresence.class), mock(AgendaRepository.class),
                 mock(PendingAgendaRepository.class), access, mock(WorkspaceClient.class), users,
                 mock(OutboxEventWriter.class), Clock.systemUTC(), transactions);
         var annotation = MeetingService.class

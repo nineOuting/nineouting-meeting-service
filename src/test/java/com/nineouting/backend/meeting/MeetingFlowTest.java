@@ -90,11 +90,16 @@ class MeetingFlowTest extends ApiTestSupport {
     }
 
     @Test
-    void 결정할_사항은_안건마다_1개에서_5개까지_칸당_200자까지다() throws Exception {
+    void 결정할_사항은_안건마다_0개에서_5개까지_칸당_200자까지다() throws Exception {
+        // QA 161 결정할 사항 0개는 받는다
         String none = "{\"title\":\"안건\",\"decisionPoints\":[]}";
+        call(owner, post("/api/folders/" + folderId + "/meetings"),
+                meetingJson("회의", "2026-10-20T14:00:00", "2026-10-20T15:00:00", owner, List.of(), none))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.agendas[0].decisionPoints.length()").value(0));
         String six = "{\"title\":\"안건\",\"decisionPoints\":[\"1\",\"2\",\"3\",\"4\",\"5\",\"6\"]}";
         String tooLong = "{\"title\":\"안건\",\"decisionPoints\":[\"%s\"]}".formatted("가".repeat(201));
-        for (String agenda : List.of(none, six, tooLong)) {
+        for (String agenda : List.of(six, tooLong)) {
             call(owner, post("/api/folders/" + folderId + "/meetings"),
                     meetingJson("회의", "2026-10-20T14:00:00", "2026-10-20T15:00:00", owner, List.of(), agenda))
                     .andExpect(status().isBadRequest())

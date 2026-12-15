@@ -11,8 +11,8 @@ public final class DecisionPoints {
     private DecisionPoints() {
     }
 
-    /** 칸마다 앞뒤 공백을 지운다. 빈 칸은 검증에서 걸러지도록 그대로 둔다 */
+    /** 칸마다 앞뒤 공백을 지운다. 빈 칸은 검증에서 걸러지도록 그대로 둔다. 목록을 빼면 0개로 본다 (QA 161) */
     static List<String> trim(List<String> values) {
-        return values == null ? null : values.stream().map(value -> value == null ? null : value.trim()).toList();
+        return values == null ? List.of() : values.stream().map(value -> value == null ? null : value.trim()).toList();
     }
 }

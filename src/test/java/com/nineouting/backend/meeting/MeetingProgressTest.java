@@ -50,16 +50,22 @@ class MeetingProgressTest extends ApiTestSupport {
 
         call(owner, post("/api/meetings/" + meetingId + "/agendas"), "{\"title\":\"추가\",\"decisionPoints\":[\"결정\"]}")
                 .andExpect(jsonPath("$.code").value("NOT_MEETING_WRITER"));
-        // 회의 중 안건 추가도 결정할 사항이 1개 이상 있어야 한다
-        call(writer, post("/api/meetings/" + meetingId + "/agendas"), "{\"title\":\"추가\",\"decisionPoints\":[]}")
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.data[0].field").value("decisionPoints"));
+        // 결정할 사항의 빈 칸은 받지 않는다
+        call(writer, post("/api/meetings/" + meetingId + "/agendas"), "{\"title\":\"추가\",\"decisionPoints\":[\" \"]}")
+                .andExpect(status().isBadRequest());
         call(writer, post("/api/meetings/" + meetingId + "/agendas"),
                 "{\"title\":\"추가\",\"decisionPoints\":[\"결정\",\"담당\"]}")
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.data.decisionPoints[*].text", contains("결정", "담당")))
                 .andExpect(jsonPath("$.data.position").value(1))
                 .andExpect(jsonPath("$.data.addedDuringMeeting").value(true));
+        // QA 161 결정할 사항이 0개인 안건도 받는다. 칸을 빼도 0개
+        call(writer, post("/api/meetings/" + meetingId + "/agendas"), "{\"title\":\"사항 없음\",\"decisionPoints\":[]}")
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.decisionPoints").isEmpty());
+        call(writer, post("/api/meetings/" + meetingId + "/agendas"), "{\"title\":\"칸 없음\"}")
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.decisionPoints").isEmpty());
 
         call(owner, post("/api/meetings/" + meetingId + "/finish"), null)
                 .andExpect(jsonPath("$.code").value("NOT_MEETING_WRITER"));
@@ -68,7 +74,7 @@ class MeetingProgressTest extends ApiTestSupport {
                 .andExpect(jsonPath("$.data.status").value("FINISHED"))
                 .andExpect(jsonPath("$.data.startedAt").isNotEmpty())
                 .andExpect(jsonPath("$.data.finishedAt").isNotEmpty())
-                .andExpect(jsonPath("$.data.agendas[*].title", contains("안건1", "추가")));
+                .andExpect(jsonPath("$.data.agendas[*].title", contains("안건1", "추가", "사항 없음", "칸 없음")));
         assertThat(outboxContains(MeetingFinished.TYPE, "\"meetingId\":%d,".formatted(meetingId))).isTrue();
         // QA 145 회의 초대가 없어져 미리 정한 참석자가 없다 (실제로 들어온 사람 기록은 QA 152)
         assertThat(outboxContains(MeetingFinished.TYPE,

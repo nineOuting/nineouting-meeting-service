@@ -18,6 +18,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  *   <li>lineAgenda: 회의록 작성자가 줄의 안건을 고침. data = {seq, agendaId, corrected: true}</li>
  *   <li>transcriptTerms: ai-service가 보낸 전사 속 용어 목록이 바뀜 (REQ-191). data = 받은 JSON 그대로
  *       (ai-service 전사 속 용어 목록 API 명세). 늦게 들어오면 GET /transcript-terms로 지금 것을 본다</li>
+ *   <li>presence: 회의방에 누가 들어오거나 나감 (QA 152). data = 지금 들어와 있는 사용자 번호 목록</li>
  *   <li>finished: 회의가 마무리됨. 서버가 연결을 닫는다</li>
  *   <li>todoChecks: 할 일 완료 체크가 바뀜. data = 체크한 할 일 항목 번호 목록</li>
  *   <li>aiStatus: ai-service가 멈추거나(available=false) 돌아옴 → 화면에 "AI 일시 중단" 표시 (REQ-082).
@@ -79,6 +80,11 @@ public record RoomMessage(String type, TranscriptLineResponse line, Integer seq,
     /** 완료로 체크한 할 일 항목 번호 전체 */
     public static RoomMessage todoChecks(Object itemIds) {
         return new RoomMessage("todoChecks", null, null, null, null, null, itemIds);
+    }
+
+    /** 지금 회의방에 들어와 있는 사용자 번호 전체 */
+    public static RoomMessage presence(Object userIds) {
+        return new RoomMessage("presence", null, null, null, null, null, userIds);
     }
 
     public static RoomMessage finished() {

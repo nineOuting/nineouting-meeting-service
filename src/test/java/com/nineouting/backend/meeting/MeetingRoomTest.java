@@ -14,6 +14,7 @@ import com.jayway.jsonpath.JsonPath;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CompletionException;
@@ -51,10 +52,12 @@ class MeetingRoomTest extends ApiTestSupport {
     }
 
     @Test
-    void 참석자는_입장권으로_회의방에_들어와_전사_텍스트와_수정본을_실시간으로_받는다() throws Exception {
+    void 폴더_멤버는_입장권으로_회의방에_들어와_전사_텍스트와_수정본을_실시간으로_받는다() throws Exception {
         call(attendee, post(roomTicketPath()), null).andExpect(jsonPath("$.code").value("MEETING_NOT_IN_PROGRESS"));
         start();
-        call(folderMember, post(roomTicketPath()), null).andExpect(jsonPath("$.code").value("NOT_MEETING_ATTENDEE"));
+        // QA 153 회의 초대 없이 폴더 멤버 누구나 들어온다. 폴더 밖 사람은 못 들어온다
+        call(folderMember, post(roomTicketPath()), null).andExpect(status().isOk());
+        call(newId(), post(roomTicketPath()), null).andExpect(jsonPath("$.code").value("FOLDER_ACCESS_DENIED"));
 
         Room room = Room.connect(port, meetingId, roomTicket(attendee));
         postTranscripts("""
@@ -100,6 +103,33 @@ class MeetingRoomTest extends ApiTestSupport {
         call(writer, post("/api/meetings/" + meetingId + "/finish"), null).andExpect(status().isOk());
         assertThat((Object) JsonPath.read(room.next(), "$.type")).isEqualTo("finished");
         assertThat(room.closed.await(WAIT_SECONDS, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void 진행_중에는_지금_들어와_있는_사람을_끝나면_들어왔던_사람을_참여자로_보여_준다() throws Exception {
+        start();
+        String detailPath = "/api/meetings/" + meetingId;
+        call(writer, get(detailPath), null).andExpect(jsonPath("$.data.attendees.length()").value(0));
+
+        Room writerRoom = Room.connect(port, meetingId, roomTicket(writer));
+        assertThat(writerRoom.nextPresence()).containsExactly(writer.intValue());
+        Room attendeeRoom = Room.connect(port, meetingId, roomTicket(attendee));
+        assertThat(writerRoom.nextPresence()).containsExactlyInAnyOrder(writer.intValue(), attendee.intValue());
+        call(folderMember, get(detailPath), null)
+                .andExpect(jsonPath("$.data.attendees.length()").value(2));
+
+        // 나가면 회의방 모두에게 알리고 지금 접속자에서 빠진다
+        attendeeRoom.socket.sendClose(WebSocket.NORMAL_CLOSURE, "").join();
+        assertThat(writerRoom.nextPresence()).containsExactly(writer.intValue());
+        call(writer, get(detailPath), null)
+                .andExpect(jsonPath("$.data.attendees.length()").value(1))
+                .andExpect(jsonPath("$.data.attendees[0].userId").value(writer));
+
+        // 끝난 회의는 한 번이라도 들어왔던 사람 (들어오지 않은 폴더 멤버는 빠진다)
+        call(writer, post(detailPath + "/finish"), null).andExpect(status().isOk());
+        call(writer, get(detailPath), null)
+                .andExpect(jsonPath("$.data.attendees.length()").value(2))
+                .andExpect(jsonPath("$.data.attendees[?(@.userId == " + folderMember + ")]").isEmpty());
     }
 
     @Test
@@ -198,7 +228,7 @@ class MeetingRoomTest extends ApiTestSupport {
                 .andExpect(jsonPath("$.data.summary[0].text").value("새 요약"))
                 .andExpect(jsonPath("$.data.summary[0].topic").value("배포"))
                 .andExpect(jsonPath("$.data.final").value(false));
-        call(folderMember, get(liveSummaryPath()), null).andExpect(jsonPath("$.code").value("NOT_MEETING_ATTENDEE"));
+        call(newId(), get(liveSummaryPath()), null).andExpect(jsonPath("$.code").value("FOLDER_ACCESS_DENIED"));
 
         // 마지막 요약은 회의가 끝난 뒤에도 받는다
         call(writer, post("/api/meetings/" + meetingId + "/finish"), null).andExpect(status().isOk());
@@ -259,6 +289,8 @@ class MeetingRoomTest extends ApiTestSupport {
         private final BlockingQueue<String> messages = new LinkedBlockingQueue<>();
         /** ai-service 상태(aiStatus)는 다른 테스트의 장애 흉내와 겹칠 수 있어 따로 모은다 */
         private final BlockingQueue<Boolean> aiStatuses = new LinkedBlockingQueue<>();
+        /** 접속자 알림(presence)은 누가 들어오고 나갈 때마다 와서 따로 모은다 (QA 152) */
+        private final BlockingQueue<List<Integer>> presences = new LinkedBlockingQueue<>();
         private final CountDownLatch closed = new CountDownLatch(1);
         private final StringBuilder partial = new StringBuilder();
         private WebSocket socket;
@@ -282,6 +314,12 @@ class MeetingRoomTest extends ApiTestSupport {
             return available;
         }
 
+        List<Integer> nextPresence() throws InterruptedException {
+            List<Integer> userIds = presences.poll(WAIT_SECONDS, TimeUnit.SECONDS);
+            assertThat(userIds).as("presence를 받지 못했습니다").isNotNull();
+            return userIds;
+        }
+
         String next() throws InterruptedException {
             String message = messages.poll(WAIT_SECONDS, TimeUnit.SECONDS);
             assertThat(message).as("회의방 메시지를 받지 못했습니다").isNotNull();
@@ -294,8 +332,11 @@ class MeetingRoomTest extends ApiTestSupport {
             if (last) {
                 String message = partial.toString();
                 partial.setLength(0);
-                if ("aiStatus".equals(JsonPath.read(message, "$.type"))) {
+                String type = JsonPath.read(message, "$.type");
+                if ("aiStatus".equals(type)) {
                     aiStatuses.add(JsonPath.read(message, "$.available"));
+                } else if ("presence".equals(type)) {
+                    presences.add(JsonPath.read(message, "$.data"));
                 } else {
                     messages.add(message);
                 }

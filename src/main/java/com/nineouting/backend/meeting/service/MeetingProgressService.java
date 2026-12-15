@@ -64,12 +64,11 @@ public class MeetingProgressService {
         if (!meeting.is(MeetingStatus.SCHEDULED)) {
             throw new BusinessException(MeetingErrorCode.MEETING_ALREADY_STARTED);
         }
-        // 회의를 만들 때는 안건을 비워 둘 수 있어 시작할 때 확인한다 (디자인 Version02)
-        if (agendaRepository.findByMeetingIdOrderByPosition(meetingId).isEmpty()) {
-            throw new BusinessException(MeetingErrorCode.MEETING_NO_AGENDA);
-        }
+        // QA 146 안건이 없어도 시작한다. 회의 중에 직접 추가하거나 AI 제안으로 등록한다 (QA 157)
         LocalDateTime now = LocalDateTime.now(clock);
         meeting.start(now);
+        // QA 152 참여자는 회의방에 실제로 들어온 사람만 남긴다 (예전에 초대로 넣은 사람은 지운다)
+        attendeeRepository.deleteByMeetingIdIn(List.of(meetingId));
         // 회의 알림·전사 줄을 ai-service로 밀어 주기 시작한다 (AiFeedJob). 안건 목록을 먼저 보낸다 (안건 보드)
         aiFeedRepository.save(new AiFeed(meetingId, now));
         agendaBoardService.sendAgendasToAi(meetingId);

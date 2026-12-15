@@ -7,7 +7,6 @@ import com.nineouting.backend.common.web.error.CommonErrorCode;
 import com.nineouting.backend.meeting.domain.Meeting;
 import com.nineouting.backend.meeting.domain.MeetingStatus;
 import com.nineouting.backend.meeting.error.MeetingErrorCode;
-import com.nineouting.backend.meeting.repository.MeetingAttendeeRepository;
 import com.nineouting.backend.meeting.repository.MeetingRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -21,7 +20,6 @@ import org.springframework.stereotype.Component;
 public class MeetingAccess {
 
     private final MeetingRepository meetingRepository;
-    private final MeetingAttendeeRepository attendeeRepository;
     private final WorkspaceClient workspaceClient;
 
     /** 폴더에 들어갈 수 없으면 FOLDER_ACCESS_DENIED, 폴더가 없으면 NOT_FOUND */
@@ -55,16 +53,22 @@ public class MeetingAccess {
         return meeting;
     }
 
-    /** 회의 삭제(쓰레기통으로): 회의를 만든 사람이나 폴더 소유자 (REQ-166, REQ-160 회의록 삭제는 폴더 소유자) */
+    /**
+     * 회의 삭제(쓰레기통으로): 회의를 만든 사람이나 폴더 소유자 (REQ-166, REQ-160 회의록 삭제는 폴더 소유자).
+     * 시작 전(예정, 진행 안 됨) 회의는 폴더 멤버 누구나 (QA 153)
+     */
     public Meeting requireDeletable(Long meetingId, Long userId) {
         Meeting meeting = requireViewable(meetingId, userId);
+        if (meeting.is(MeetingStatus.SCHEDULED)) {
+            return meeting;
+        }
         if (!meeting.isOwnedBy(userId) && !workspaceClient.access(meeting.getFolderId(), userId).owner()) {
             throw new BusinessException(MeetingErrorCode.NOT_MEETING_OWNER);
         }
         return meeting;
     }
 
-    /** 수정·취소: 참석자 모두, 시작 전에만 (REQ-064, 073) */
+    /** 수정·취소: 폴더 멤버 누구나, 시작 전에만 (REQ-064, 073, QA 153) */
     public Meeting requireEditable(Long meetingId, Long userId) {
         Meeting meeting = requireAttendee(meetingId, userId);
         if (!meeting.is(MeetingStatus.SCHEDULED)) {
@@ -73,10 +77,19 @@ public class MeetingAccess {
         return meeting;
     }
 
+    /**
+     * 회의에 들어오기, 안건, 자료, 채팅처럼 회의에 참여하는 일: 폴더 멤버 누구나 (QA 153, 회의 초대를 없앰).
+     * 회의를 볼 수 있으면(폴더에 들어갈 수 있으면) 된다
+     */
     public Meeting requireAttendee(Long meetingId, Long userId) {
-        Meeting meeting = requireViewable(meetingId, userId);
-        if (!attendeeRepository.existsByMeetingIdAndUserId(meetingId, userId)) {
-            throw new BusinessException(MeetingErrorCode.NOT_MEETING_ATTENDEE);
+        return requireViewable(meetingId, userId);
+    }
+
+    /** 회의록 양식 고르기: 회의록 작성자만, 시작 전에만 (QA 153) */
+    public Meeting requireWriterEditable(Long meetingId, Long userId) {
+        Meeting meeting = requireWriter(meetingId, userId);
+        if (!meeting.is(MeetingStatus.SCHEDULED)) {
+            throw new BusinessException(MeetingErrorCode.MEETING_NOT_EDITABLE);
         }
         return meeting;
     }

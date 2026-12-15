@@ -70,8 +70,9 @@ class MeetingProgressTest extends ApiTestSupport {
                 .andExpect(jsonPath("$.data.finishedAt").isNotEmpty())
                 .andExpect(jsonPath("$.data.agendas[*].title", contains("안건1", "추가")));
         assertThat(outboxContains(MeetingFinished.TYPE, "\"meetingId\":%d,".formatted(meetingId))).isTrue();
+        // QA 145 회의 초대가 없어져 미리 정한 참석자가 없다 (실제로 들어온 사람 기록은 QA 152)
         assertThat(outboxContains(MeetingFinished.TYPE,
-                "\"location\":\"3층 회의실\",\"writerUserId\":%d,\"attendeeUserIds\":[%d,%d]".formatted(writer, owner, writer)))
+                "\"location\":\"3층 회의실\",\"writerUserId\":%d,\"attendeeUserIds\":[]".formatted(writer)))
                 .isTrue();
     }
 
@@ -120,25 +121,26 @@ class MeetingProgressTest extends ApiTestSupport {
         Long meetingId = createMeeting(folderId, owner, writer, writer);
         String path = "/api/meetings/" + meetingId + "/template";
 
-        // REQ-123 참석자만, 시작 전에만 고른다 (REQ-130)
-        call(folderMember, put(path), "{\"templateId\":7}").andExpect(status().isForbidden());
-        call(owner, put(path), "{\"templateId\":7}")
+        // REQ-123 회의록 작성자만, 시작 전에만 고른다 (REQ-130, QA 153)
+        call(folderMember, put(path), "{\"templateId\":7}").andExpect(jsonPath("$.code").value("NOT_MEETING_WRITER"));
+        call(owner, put(path), "{\"templateId\":7}").andExpect(jsonPath("$.code").value("NOT_MEETING_WRITER"));
+        call(writer, put(path), "{\"templateId\":7}")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.templateId").value(7))
                 .andExpect(jsonPath("$.data.templateName").doesNotExist());
         call(folderMember, get("/api/meetings/" + meetingId), null).andExpect(jsonPath("$.data.templateId").value(7));
 
         // SCRUM-419 고른 양식 이름을 함께 받아 다른 참석자에게도 보여 준다
-        call(owner, put(path), "{\"templateId\":7,\"templateName\":\"  주간 회의 양식 \"}")
+        call(writer, put(path), "{\"templateId\":7,\"templateName\":\"  주간 회의 양식 \"}")
                 .andExpect(jsonPath("$.data.templateName").value("주간 회의 양식"));
         call(writer, get("/api/meetings/" + meetingId), null)
                 .andExpect(jsonPath("$.data.templateName").value("주간 회의 양식"));
-        call(owner, put(path), "{\"templateId\":7,\"templateName\":\"" + "가".repeat(101) + "\"}")
+        call(writer, put(path), "{\"templateId\":7,\"templateName\":\"" + "가".repeat(101) + "\"}")
                 .andExpect(status().isBadRequest());
-        call(owner, put(path), "{\"templateId\":null,\"templateName\":\"주간 회의 양식\"}")
+        call(writer, put(path), "{\"templateId\":null,\"templateName\":\"주간 회의 양식\"}")
                 .andExpect(jsonPath("$.data.templateId").doesNotExist())
                 .andExpect(jsonPath("$.data.templateName").doesNotExist());
-        call(owner, put(path), "{\"templateId\":7,\"templateName\":\"주간 회의 양식\"}").andExpect(status().isOk());
+        call(writer, put(path), "{\"templateId\":7,\"templateName\":\"주간 회의 양식\"}").andExpect(status().isOk());
 
         call(writer, post("/api/meetings/" + meetingId + "/start"), null).andExpect(status().isOk());
         call(writer, put(path), "{\"templateId\":8}").andExpect(jsonPath("$.code").value("MEETING_NOT_EDITABLE"));

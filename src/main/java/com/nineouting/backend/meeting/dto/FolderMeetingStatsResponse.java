@@ -16,8 +16,9 @@ public record FolderMeetingStatsResponse(List<MeetingStat> meetings) {
      * @param excluded         결정도 넘김도 아닌 안건 수 (제외)
      * @param scheduledMinutes 예정 시간 (시작~끝 예정 시각)
      * @param actualMinutes    실제 진행 시간 (시작~마무리, 일시정지한 시간은 뺀다)
+     * @param decidedAgendas   결정된 안건 제목 (안건 순서, QA 150 결정된 안건 카드)
      */
     public record MeetingStat(Long meetingId, String title, LocalDate date, int decided, int carried, int excluded,
-                              long scheduledMinutes, long actualMinutes) {
+                              long scheduledMinutes, long actualMinutes, List<String> decidedAgendas) {
     }
 }

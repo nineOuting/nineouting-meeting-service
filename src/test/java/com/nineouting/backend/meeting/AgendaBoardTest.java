@@ -71,6 +71,12 @@ class AgendaBoardTest extends ApiTestSupport {
         String again = await("agendas", body -> JsonPath.<List<?>>read(body, "$.agendas").size() == 2);
         assertThat(JsonPath.<Number>read(again, "$.version").longValue()).isGreaterThan(firstVersion);
         assertThat(JsonPath.<Boolean>read(again, "$.agendas[1].addedDuringMeeting")).isTrue();
+
+        // QA 161 결정할 사항이 0개인 안건은 decisionPoints: []로 보낸다
+        call(writer, post("/api/meetings/" + meetingId + "/agendas"),
+                "{\"title\":\"공유\",\"decisionPoints\":[]}").andExpect(status().isCreated());
+        String noPoints = await("agendas", body -> JsonPath.<List<?>>read(body, "$.agendas").size() == 3);
+        assertThat(JsonPath.<List<?>>read(noPoints, "$.agendas[2].decisionPoints")).isEmpty();
     }
 
     @Test
@@ -155,12 +161,17 @@ class AgendaBoardTest extends ApiTestSupport {
                         .formatted(agendaId, attendee, attendee)).andExpect(status().isOk());
         call(writer, put("/api/meetings/" + meetingId + "/agendas/" + agendaId + "/decision-points/" + decisionPointId + "/decision"),
                 "{\"decisionText\":\"10월 31일 배포\",\"evidenceSeqs\":[5]}").andExpect(status().isOk());
+        // QA 163 회의 중 직접 추가한 할 일: 새 itemId, 근거 발언 없음
+        call(writer, put("/api/meetings/" + meetingId + "/agenda-board/todos/manual-1"),
+                "{\"agendaId\":%d,\"task\":\"회의록 공유\",\"evidenceSeqs\":[]}".formatted(agendaId)).andExpect(status().isOk());
 
         String summary = await("agenda-summary-edits", body -> true);
         assertThat(JsonPath.<String>read(summary, "$.edits[0].action")).isEqualTo("edit");
         assertThat(JsonPath.<String>read(summary, "$.edits[0].itemId")).isEqualTo("k1-1");
         String items = await("agenda-item-edits", body -> body.contains("체크리스트 작성"));
         assertThat(JsonPath.<List<String>>read(items, "$.edits[*].target")).contains("todo");
+        String manual = await("agenda-item-edits", body -> body.contains("manual-1"));
+        assertThat(JsonPath.<List<?>>read(manual, "$.edits[?(@.itemId == 'manual-1')].evidenceSeqs[*]")).isEmpty();
         String decision = await("decision-edits", body -> true);
         assertThat(JsonPath.<Integer>read(decision, "$.edits[0].decisionPointId").longValue()).isEqualTo(decisionPointId);
         assertThat(JsonPath.<String>read(decision, "$.edits[0].decisionText")).isEqualTo("10월 31일 배포");

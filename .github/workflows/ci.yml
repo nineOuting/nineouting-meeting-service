@@ -102,8 +102,10 @@ jobs:
           platforms: linux/amd64
           tags: nineouting-verified:local
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # 보안 패치(apk upgrade) 단계가 캐시로 재사용되면 새로 나온 수정판을 받지 못해 Trivy에 걸린다.
+          # 실행 이미지는 JAR 복사와 패치뿐이라 매번 새로 만들고 베이스 이미지도 새로 받는다
+          no-cache: true
+          pull: true
           load: true
       - name: Verify image contains the tested JAR
         run: |

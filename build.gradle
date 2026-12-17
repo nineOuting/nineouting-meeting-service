@@ -9,7 +9,7 @@ group = 'com.nineouting.backend'
 version = '0.0.1'
 
 ext {
-    commonVersion = '0.14.0'
+    commonVersion = '0.15.0'
     jjwtVersion = '0.12.6'
 }
 
